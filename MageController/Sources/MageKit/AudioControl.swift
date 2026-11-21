@@ -1,4 +1,6 @@
-// CoreAudio 控制：设备枚举、采样率读取/设置、默认输出切换
+// CoreAudio 设备属性与 VendorChannel 设备名称。
+// 音频设备、采样率与连接恢复快照。
+// HID 连接独立的音频状态来源，负责释放返回的 CFString。
 import Foundation
 import CoreAudio
 
@@ -96,7 +98,7 @@ public enum AudioControl {
 
     @discardableResult
     public static func setSampleRate(_ rate: Double, device: AudioDeviceInfo) -> Bool {
-        var d = device.id
+        let d = device.id
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyNominalSampleRate,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -181,8 +183,8 @@ public enum AudioControl {
         of dev: AudioDeviceID,
         selector: AudioObjectPropertySelector
     ) -> String? {
-        var value: CFString = "" as CFString
-        var size = UInt32(MemoryLayout<CFString>.size)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var addr = AudioObjectPropertyAddress(
             mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -190,7 +192,7 @@ public enum AudioControl {
         guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &value) == noErr else {
             return nil
         }
-        return value as String
+        return value?.takeRetainedValue() as String?
     }
 
     private static func transportType(of dev: AudioDeviceID) -> UInt32? {

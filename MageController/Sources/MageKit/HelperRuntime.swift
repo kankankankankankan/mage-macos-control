@@ -1,3 +1,6 @@
+// 按键配置、进程身份与本机持久化。
+// 配置存储、状态文案与 helper 恢复策略。
+// 监听启动状态不代表设备按键验收结果。
 import Darwin
 import Foundation
 
@@ -56,7 +59,7 @@ public enum HelperStatusPresentation {
         if let bindingMessage { return bindingMessage }
         if let helperMessage { return helperMessage }
         if transitioning { return "正在更新按键拦截状态…" }
-        if running { return "运行中，设备按键已接管" }
+        if running { return "按键监听已启动 · 实机效果待验证" }
         if enabled { return "按键拦截未运行，请重试" }
         return "未开启"
     }

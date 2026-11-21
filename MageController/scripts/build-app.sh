@@ -49,14 +49,18 @@ test -x "$HELPER" || { echo "helper 缺失或不可执行: $HELPER" >&2; exit 1;
 # 固定身份签名（MAGE Dev Signing 自签名证书）：adhoc 每次构建哈希都变，
 # macOS 会当成新应用反复弹权限框；固定证书后辅助功能/输入监控授权跨构建保留。
 KEYCHAIN="$HOME/Library/Keychains/mage-dev.keychain-db"
-security unlock-keychain -p magedev "$KEYCHAIN" 2>/dev/null || true
+if [ -n "${MAGE_SIGNING_KEYCHAIN_PASSWORD:-}" ]; then
+  security unlock-keychain -p "$MAGE_SIGNING_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+fi
 if security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "MAGE Dev Signing"; then
   codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$HELPER"
   codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$APP"
 else
   echo "警告: 未找到 MAGE Dev Signing 证书，回退 adhoc 签名（权限将重新弹框）" >&2
-  codesign --force --sign - "$HELPER" >/dev/null 2>&1 || true
-  codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+  codesign --force --sign - "$HELPER"
+  codesign --force --sign - "$APP"
 fi
+codesign --verify --deep --strict --verbose=2 "$APP"
+codesign --verify --strict --verbose=2 "$HELPER"
 echo "已生成: $APP"
 echo "helper: $HELPER"

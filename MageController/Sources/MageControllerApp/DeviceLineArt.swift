@@ -1,3 +1,6 @@
+// 已确认灯态、7.1 状态与采样率。
+// 设备线稿与可渐亮渐灭的四颗指示灯。
+// 灯态展示层，等待中的目标由开关行单独标识。
 import SwiftUI
 
 // MARK: - 设备线稿（严格按设计稿 550×300 坐标系，55×30mm 实机比例）
@@ -67,16 +70,22 @@ struct DeviceLineArt: View {
                             cornerRadius: 14),
                        with: .color(line.opacity(0.3)), lineWidth: 2.38)
 
-            // 4 颗 LED：音乐 / 游戏 / 7.1 / 麦克风
-            // 灯窗 x 195.2..345.2，四灯心等距 38.1、两端边距对称 17.9（=7.5px）
-            // 官方说明书：音乐/游戏灯 PCM≤48kHz 浅蓝、>48kHz 黄、DSD 绿；
-            // 7.1 灯 8 声道闪烁 / 2 声道常亮；mic 灯开=浅蓝、关=灭
-            let modeTint = rate <= 48050 ? Color(hex: 0x4FC3F7) : Color.yellow
-            let s71Lit = s71On && (Int(timeline.date.timeIntervalSince1970 * 2) % 2 == 0)
-            led(ctx, center: CGPoint(x: 213.1, y: 238.1), d: 21.4, on: musicOn, tint: modeTint)
-            led(ctx, center: CGPoint(x: 251.2, y: 238.1), d: 16.7, on: gameOn, tint: modeTint)
-            led(ctx, center: CGPoint(x: 289.3, y: 238.1), d: 16.7, on: s71Lit, tint: Color(hex: 0x4FC3F7))
-            led(ctx, center: CGPoint(x: 327.4, y: 238.1), d: 21.4, on: micOn, tint: Color(hex: 0x4FC3F7))
+        }
+        .overlay {
+            GeometryReader { geometry in
+                let scale = min(geometry.size.width / 550, geometry.size.height / 300)
+                let modeTint = rate <= 48050 ? Color(hex: 0x4FC3F7) : Color.yellow
+                let s71Lit = s71On && Int(timeline.date.timeIntervalSince1970 * 2) % 2 == 0
+                IndicatorLamp(on: musicOn, tint: modeTint, diameter: 21.4 * scale)
+                    .position(x: 213.1 * scale, y: 238.1 * scale)
+                IndicatorLamp(on: gameOn, tint: modeTint, diameter: 16.7 * scale)
+                    .position(x: 251.2 * scale, y: 238.1 * scale)
+                IndicatorLamp(on: s71Lit, tint: Color(hex: 0x4FC3F7), diameter: 16.7 * scale)
+                    .position(x: 289.3 * scale, y: 238.1 * scale)
+                IndicatorLamp(on: micOn, tint: Color(hex: 0x4FC3F7), diameter: 21.4 * scale)
+                    .position(x: 327.4 * scale, y: 238.1 * scale)
+            }
+            .allowsHitTesting(false)
         }
         .overlay {
             // 键位符号（▲▼ 与 M，与机身印刷一致）
@@ -97,19 +106,25 @@ struct DeviceLineArt: View {
         } // TimelineView
     }
 
-    private func led(_ ctx: GraphicsContext, center: CGPoint, d: CGFloat, on: Bool,
-                     tint: Color) {
-        // 灯色取自官方说明书（浅蓝/黄/绿），点亮用同色光晕
-        if on {
-            let halo = Path(ellipseIn: CGRect(x: center.x - d * 1.5, y: center.y - d * 1.5,
-                                              width: d * 3, height: d * 3))
-            ctx.fill(halo, with: .radialGradient(
-                Gradient(colors: [tint.opacity(0.4), .clear]),
-                center: center, startRadius: 0, endRadius: d * 1.5))
+}
+
+private struct IndicatorLamp: View {
+    let on: Bool
+    let tint: Color
+    let diameter: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(RadialGradient(colors: [tint.opacity(0.4), .clear],
+                                     center: .center, startRadius: 0, endRadius: diameter * 1.5))
+                .opacity(on ? 1 : 0)
+            Circle()
+                .fill(tint.opacity(on ? 1 : 0.2))
+                .frame(width: diameter, height: diameter)
         }
-        ctx.fill(Path(ellipseIn: CGRect(x: center.x - d / 2, y: center.y - d / 2,
-                                        width: d, height: d)),
-                 with: .color(on ? tint : tint.opacity(0.2)))
+        .frame(width: diameter * 3, height: diameter * 3)
+        .animation(.easeOut(duration: 0.24), value: on)
     }
 }
 

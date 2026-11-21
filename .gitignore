@@ -2,3 +2,28 @@
 .build/
 dist/
 MageKeys/mage-*
+
+# Local development instructions and investigation records
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+SKILL.md
+HANDOFF*.md
+docs/dev-log.md
+MageKeys/协议笔记.md
+.codex/
+.claude/
+.agents/
+.alma-snapshots/
+.bees/
+
+# Local configuration and signing material
+.env
+.env.*
+*.keychain
+*.keychain-db
+*.p12
+*.pfx
+*.pem
+*.key
+*.log

@@ -1,5 +1,6 @@
-// 主窗口：macOS Liquid Glass（液态玻璃）风格
-// 无背景色——透明窗口 + 玻璃材质，直接透出桌面；文字用系统色自动适配深浅
+// ControllerVM 的连接、音频与按键配置状态。
+// 主窗口、状态反馈与设备操作入口。
+// 只读诊断明确标注，写操作遵循模型门禁。
 import SwiftUI
 import MageKit
 
@@ -101,7 +102,7 @@ extension NSView {
     /// 按住拖动窗口。
     /// - 真实用户输入：交给 `window.performDrag(with:)` —— AppKit 原生跟踪循环，
     ///   无坐标系换算、无漂移，社区标准做法（Quill / Apple 文档 10.11+ 推荐）。
-    /// - 合成事件（Kimi Computer Use 等注入、事件源 PID≠0）：performDrag 不生效，
+    /// - 合成或远程输入事件（事件源 PID≠0）：performDrag 不生效，
     ///   退回手动循环；手动循环内置看门狗：左键未按下即退出、单事件位移 >100px
     ///   视为注入风暴直接丢弃——根治「松手后窗口还在自己乱飘」。
     func beginManualDrag(with event: NSEvent) {
@@ -240,8 +241,10 @@ struct MainWindowView: View {
     }
 
     private var statusTitle: String {
+        if vm.panelPreview { return "MAGE 雪漫天 · 本机预览" }
         if vm.deviceTransitioning { return "MAGE 雪漫天 · 设备重启重连中" }
-        return vm.connected ? "MAGE 雪漫天 · 已连接" : "未连接 · 等待设备"
+        if !vm.connected { return vm.statusMessage }
+        return vm.diagnosticReadOnly ? "MAGE 雪漫天 · 已连接 · 只读诊断" : "MAGE 雪漫天 · 已连接"
     }
 
     private var statusDetail: String {
@@ -332,19 +335,14 @@ struct MainWindowView: View {
             Divider()
                 .padding(.top, 8)
 
-            Toggle(isOn: Binding(get: { vm.ledOn }, set: { _ in vm.toggleLED() })) {
-                Label("指示灯", systemImage: vm.ledOn ? "lightbulb.max.fill" : "lightbulb.slash")
-                    .font(.system(size: 12))
-                    .foregroundStyle(vm.ledOn ? Color.primary : Color.secondary)
-            }
-            .toggleStyle(.switch)
-            .tint(.green)
+            DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
+                            isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                            pending: vm.settings.pending?.setting == .indicator) { vm.toggleLED() }
             .frame(height: 44)
-            .disabled(!vm.deviceControlsEnabled)
 
             Text(deviceControlMessage)
                 .font(.system(size: 10))
-                .foregroundStyle(.orange)
+                .foregroundStyle(vm.settings.pending == nil ? Color.orange : Color.secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .topLeading)
         }
@@ -353,6 +351,7 @@ struct MainWindowView: View {
     }
 
     private var deviceControlMessage: String {
+        if let message = vm.settingMessage { return message }
         if vm.deviceTransitioning { return vm.statusMessage }
         if vm.statusMessage.hasPrefix("命令失败") || vm.statusMessage.hasPrefix("7.1") {
             return vm.statusMessage
@@ -373,6 +372,7 @@ struct MainWindowView: View {
                 .fill(on ? color : Color.primary.opacity(0.25))
                 .frame(width: 6, height: 6)
                 .shadow(color: on ? color.opacity(0.4) : .clear, radius: 4)
+                .animation(.easeOut(duration: 0.24), value: on)
             Text(label)
                 .font(.system(size: 9))
                 .foregroundStyle(on ? Color.primary : .secondary)

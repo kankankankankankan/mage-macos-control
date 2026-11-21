@@ -1,6 +1,6 @@
-// 厂商 HID 控制通道（report ID 0x07），线程安全的请求-响应封装
-// 与 MageKeys/mage-led 相同的方案：专用线程跑 CFRunLoop 接收输入报告
-// （IOHIDDeviceSetDispatchQueue 方案实测收不到报告）
+// IOHIDManager 设备通知与 MageProtocol 帧。
+// 串行厂商请求、响应、推送与设备移除通知。
+// 在专用 RunLoop 接收 Report 7，连接失效时结束等待。
 
 import Foundation
 import IOKit.hid
@@ -16,6 +16,10 @@ final class VendorTransactionCoordinator: @unchecked Sendable {
         try queue.sync(execute: operation)
     }
 
+    func async(_ operation: @escaping @Sendable () -> Void) {
+        queue.async(execute: operation)
+    }
+
     func writeAndClose(write: () throws -> Void, close: () -> Void) throws {
         try queue.sync {
             defer { close() }
@@ -29,7 +33,7 @@ final class VendorResponseRouter: @unchecked Sendable {
         let generation: UInt64
         let sequence: UInt16
         let cmd: UInt8
-        let fulfill: ([UInt8]) -> Void
+        let fulfill: (Result<[UInt8], VendorChannel.Error>) -> Void
     }
 
     private let lock = NSLock()
@@ -52,6 +56,11 @@ final class VendorResponseRouter: @unchecked Sendable {
 
     func install(_ request: Pending) {
         lock.lock()
+        guard activeGeneration == request.generation else {
+            request.fulfill(.failure(.deviceNotFound))
+            lock.unlock()
+            return
+        }
         pending = request
         lock.unlock()
     }
@@ -70,8 +79,11 @@ final class VendorResponseRouter: @unchecked Sendable {
     func retire(generation: UInt64? = nil) {
         lock.lock()
         if generation == nil || activeGeneration == generation {
+            let cancelled = pending
             activeGeneration = nil
             pending = nil
+            // Complete under the routing lock so timeout observes a terminal result.
+            cancelled?.fulfill(.failure(.deviceNotFound))
         }
         lock.unlock()
     }
@@ -88,7 +100,7 @@ final class VendorResponseRouter: @unchecked Sendable {
             pending = nil
             // Fulfill while holding the routing lock so a timeout cannot
             // retire this generation after response delivery has won.
-            request.fulfill(payload)
+            request.fulfill(.success(payload))
             lock.unlock()
             return
         }
@@ -185,7 +197,7 @@ public final class VendorChannel: @unchecked Sendable {
     public static let virtualKeyboardVendorID = 0xF1F0
 
     public enum Error: Swift.Error, LocalizedError {
-        case deviceNotFound, openFailed(IOReturn), writeFailed(IOReturn), timeout
+        case deviceNotFound, openFailed(IOReturn), writeFailed(IOReturn), timeout, readOnlySession
 
         public var errorDescription: String? {
             switch self {
@@ -197,6 +209,8 @@ public final class VendorChannel: @unchecked Sendable {
                 return "MAGE HID 命令写入失败（0x\(String(UInt32(bitPattern: code), radix: 16))）"
             case .timeout:
                 return "MAGE HID 响应超时"
+            case .readOnlySession:
+                return "只读诊断会话仅允许查询设备状态"
             }
         }
     }
@@ -212,6 +226,7 @@ public final class VendorChannel: @unchecked Sendable {
     private var generation: UInt64 = 0
     private let testWrite: (([UInt8]) throws -> Void)?
     private let testClose: (() -> Void)?
+    private let readOnly: Bool
 
     /// 设备主动推送（按键状态变化等）的回调，参数为 (cmd, payload)，在 IO 线程上调用
     public var onPush: ((UInt8, [UInt8]) -> Void)? {
@@ -235,15 +250,19 @@ public final class VendorChannel: @unchecked Sendable {
         return device != nil
     }
 
-    public init() {
+    public init(readOnly: Bool = CommandLine.arguments.contains("--read-only")) {
+        self.readOnly = readOnly
         testWrite = nil
         testClose = nil
     }
 
     init(testWrite: @escaping ([UInt8]) throws -> Void,
-         testClose: @escaping () -> Void) {
+         testClose: @escaping () -> Void,
+         readOnly: Bool = false) {
+        self.readOnly = readOnly
         self.testWrite = testWrite
         self.testClose = testClose
+        responseRouter.activate(generation: generation)
     }
 
     /// Matching is applied before IOHIDManagerOpen so seize cannot include
@@ -251,8 +270,17 @@ public final class VendorChannel: @unchecked Sendable {
     public static var deviceMatching: [String: Any] {
         [
             kIOHIDVendorIDKey: vendorID,
+            kIOHIDProductIDKey: 0x4022,
             kIOHIDProductKey: productName,
         ]
+    }
+
+    public static var deviceMatchings: [[String: Any]] {
+        [0x4022, 0x4023, 0x4026].map { productID in
+            var matching = deviceMatching
+            matching[kIOHIDProductIDKey] = productID
+            return matching
+        }
     }
 
     /// 查找并打开设备（seize=true 独占；普通模式可与 FIIO Control 网页共存）
@@ -272,7 +300,7 @@ public final class VendorChannel: @unchecked Sendable {
         responseRouter.activate(generation: connectionGeneration)
 
         let m = IOHIDManagerCreate(kCFAllocatorDefault, 0)
-        IOHIDManagerSetDeviceMatching(m, VendorChannel.deviceMatching as CFDictionary)
+        IOHIDManagerSetDeviceMatchingMultiple(m, Self.deviceMatchings as CFArray)
 
         let worker = VendorRunLoopWorker()
         let callbackContext = VendorCallbackContext(
@@ -372,7 +400,14 @@ public final class VendorChannel: @unchecked Sendable {
         let isCurrent = generation == self.generation && device != nil
         lock.unlock()
         guard isCurrent else { return }
-        closeSerialized()
+        responseRouter.retire(generation: generation)
+        // Removal runs on the HID worker. Serialize cleanup with requests and reopen.
+        transactions.async { [self] in
+            lock.lock()
+            let stillCurrent = generation == self.generation
+            lock.unlock()
+            if stillCurrent { closeSerialized() }
+        }
         onDeviceRemoved?()
     }
 
@@ -412,7 +447,7 @@ public final class VendorChannel: @unchecked Sendable {
 
         let semaphore = DispatchSemaphore(value: 0)
         let resultLock = NSLock()
-        var result: [UInt8] = []
+        var result: Result<[UInt8], Error> = .failure(.timeout)
         responseRouter.install(VendorResponseRouter.Pending(
             generation: connectionGeneration,
             sequence: sequence,
@@ -441,12 +476,11 @@ public final class VendorChannel: @unchecked Sendable {
                 closeSerialized()
                 throw Error.timeout
             }
-            semaphore.wait()
         }
         resultLock.lock()
         let response = result
         resultLock.unlock()
-        return response
+        return try response.get()
     }
 
     static func makeOutputReport(cmd: MageProtocol.Cmd, payload: [UInt8],
@@ -465,6 +499,15 @@ public final class VendorChannel: @unchecked Sendable {
     }
 
     private func writeSerialized(_ report: [UInt8], device knownDevice: IOHIDDevice? = nil) throws {
+        if readOnly {
+            let allowedCommands: [MageProtocol.Cmd] = [.ledLight, .micSwitch, .channel71Switch, .peqPre]
+            guard report.count == 64,
+                  report[1] == MageProtocol.getHead,
+                  report[2] == MageProtocol.getStart,
+                  allowedCommands.contains(where: { $0.rawValue == report[5] }) else {
+                throw Error.readOnlySession
+            }
+        }
         if let testWrite {
             try testWrite(report)
             return

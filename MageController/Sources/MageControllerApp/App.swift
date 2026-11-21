@@ -1,5 +1,6 @@
-// MAGE Controller 菜单栏 App
-// 功能：设备状态显示、灯/麦克风/7.1 控制、采样率切换（触发灯色）、按键映射编辑、拦截守护进程管理
+// MageKit 通道、设备推送、音频状态与本机配置。
+// 菜单栏入口、连接状态与设备操作。
+// 主线程更新界面，后台轮询支持只读诊断会话。
 import SwiftUI
 import Combine
 import Darwin
@@ -44,6 +45,8 @@ final class ControllerVM: ObservableObject {
     @Published var helperStatusMessage: String?
     @Published var bindingStatusMessage: String?
     @Published var statusMessage = "未连接"
+    @Published private(set) var settings = DeviceSettingState()
+    @Published private(set) var settingMessage: String?
     @Published private(set) var deviceTransitioning = false {
         didSet { keyTap.suppressAllMediaKeys = deviceTransitioning }
     }
@@ -52,6 +55,9 @@ final class ControllerVM: ObservableObject {
     /// 免拦截 v2：App 内按键识别 + 系统事件抑制（替代旧 seize + helper 方案）
     private let keyTap = KeyTapV2()
     private var pollWork: DispatchWorkItem?
+    private let pollLock = NSLock()
+    let diagnosticReadOnly = CommandLine.arguments.contains("--read-only")
+    let panelPreview = CommandLine.arguments.contains("--panel-preview")
     private var helperProcess: Process?
     private var helperLogHandle: FileHandle?
     private var helperStopRequested = false
@@ -69,7 +75,12 @@ final class ControllerVM: ObservableObject {
     // v2 免拦截：厂商通道全程在线，按键监听期间设备控制照常可用
     var deviceControlsEnabled: Bool {
         connected && !deviceTransitioning && !helperTransitioning
+            && !diagnosticReadOnly && settings.pending == nil
     }
+
+    var displayedLED: Bool { settings.target(for: .indicator) ?? ledOn }
+    var displayedMic: Bool { settings.target(for: .microphone) ?? micOn }
+    var displayedGameMode: Bool { settings.target(for: .gameMode) ?? gameMode }
 
     var helperControlEnabled: Bool {
         !deviceTransitioning && !helperTransitioning
@@ -90,6 +101,21 @@ final class ControllerVM: ObservableObject {
     }
 
     init() {
+        if panelPreview {
+            connected = true
+            pid = 0x4022
+            ledOn = true
+            micOn = true
+            sampleRate = 96_000
+            availableRates = [44_100, 48_000, 96_000, 192_000]
+            statusMessage = "本机预览"
+            if CommandLine.arguments.contains("--open-window") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    NotificationCenter.default.post(name: .openKeysWindow, object: nil)
+                }
+            }
+            return
+        }
         helperEnabled = loadConfig().helperEnabled
         shortcutRelayObserver = DistributedNotificationCenter.default().addObserver(
             forName: ShortcutRelay.notificationName,
@@ -113,6 +139,10 @@ final class ControllerVM: ObservableObject {
         channel.onDeviceRemoved = { [weak self] in
             Task { @MainActor in
                 guard let self, !self.deviceTransitioning else { return }
+                if self.settings.pending != nil {
+                    self.settingMessage = "设备已断开，设置未确认"
+                }
+                self.settings.invalidate()
                 if self.connected {
                     self.connected = false
                     self.pid = 0
@@ -192,6 +222,7 @@ final class ControllerVM: ObservableObject {
 
     @discardableResult
     func saveConfig(_ cfg: KeyConfig) -> Bool {
+        if panelPreview { return true }
         guard !configReadFailed else {
             bindingStatusMessage = "配置读取失败，已停止写入；请修复 config.json 后重启应用"
             return false
@@ -255,6 +286,7 @@ final class ControllerVM: ObservableObject {
     }
 
     func loadConfig() -> KeyConfig {
+        if panelPreview { return KeyConfig() }
         guard FileManager.default.fileExists(atPath: Self.configURL.path) else {
             configReadFailed = false
             return KeyConfig()
@@ -279,21 +311,28 @@ final class ControllerVM: ObservableObject {
     }
 
     func poll(force: Bool = false) {
+        guard !panelPreview else { return }
         pollWork?.cancel()
         refreshHelperState()
-        guard !deviceTransitioning else { return }
+        guard !deviceTransitioning, settings.pending == nil else { return }
         // 固件实测行为：任何 HID 流量（读/写任意命令）都会让物理指示灯点亮约 5 秒，
         // 与 cmd6 寄存器无关。官方面板的做法是只有连接/切页时发一帧，之后静默。
         // 因此指示灯关（寄存器=0）期间完全静默、不排任何轮询；拔线/重插检测
         // 靠 VendorChannel 的 IOHIDDevice 移除通知（零流量）。用户主动打开界面
         // （force）时才允许一次查询爆发（与官方面板切页行为一致，代价一次闪灯）。
         if !ledOn && connected && !force { return }
-        let work = DispatchWorkItem { [weak self] in self?.pollOnce() }
+        let revision = settings.revision
+        let work = DispatchWorkItem { [weak self] in self?.pollOnce(revision: revision) }
         pollWork = work
         DispatchQueue.global().asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
-    private func pollOnce() {
+    private func pollOnce(revision: UInt64) {
+        guard pollLock.try() else {
+            Task { @MainActor in self.poll() }
+            return
+        }
+        defer { pollLock.unlock() }
         do {
             if !channel.isConnected {
                 _ = try channel.open()
@@ -303,10 +342,11 @@ final class ControllerVM: ObservableObject {
             let s71 = try channel.send(cmd: .channel71Switch).first ?? 0
             // 音效模式：读 EQ 预设（240=HiFi/BYPASS；≥256=游戏），回包解析失败不阻断轮询
             let peq = (try? channel.send(cmd: .peqPre)) ?? []
-            let game = MageProtocol.peqPresetValue(peq)
-                .map { MageProtocol.isGamePreset($0) } ?? self.gameMode
+            let game = MageProtocol.peqPresetValue(peq).map { MageProtocol.isGamePreset($0) }
+            let output = AudioControl.outputDevice()
+            let rate = output.flatMap { AudioControl.currentSampleRate(device: $0) }
             Task { @MainActor in
-                guard !self.deviceTransitioning else { return }
+                guard !self.deviceTransitioning, self.settings.revision == revision else { return }
                 let wasConnected = self.connected
                 self.connected = true
                 self.pollFailures = 0
@@ -314,22 +354,20 @@ final class ControllerVM: ObservableObject {
                 self.ledOn = led == 1
                 self.micOn = mic == 1
                 self.surround71 = s71 == 1
-                self.gameMode = game
+                if let game { self.gameMode = game }
                 self.transitionErrorMessage = nil
                 self.statusMessage = String(format: "已连接 PID=0x%04X", self.pid)
                 fileLog("\(self.statusMessage) LED=\(led) MIC=\(mic) 7.1=\(s71)")
                 if !wasConnected { fileLog("设备上线") }
-                if let out = AudioControl.outputDevice() {
-                    if let rate = AudioControl.currentSampleRate(device: out) {
-                        self.sampleRate = rate
-                    }
-                    self.availableRates = out.sampleRates
+                if let output {
+                    if let rate { self.sampleRate = rate }
+                    self.availableRates = output.sampleRates
                 }
                 self.poll()
             }
         } catch {
             Task { @MainActor in
-                guard !self.deviceTransitioning else { return }
+                guard !self.deviceTransitioning, self.settings.revision == revision else { return }
                 self.pollFailures += 1
                 // 首次/偶发失败：保留已连接态，只记日志，2s 后自动重试
                 guard self.pollFailures >= 3 else {
@@ -339,7 +377,7 @@ final class ControllerVM: ObservableObject {
                 }
                 self.connected = false
                 self.pid = 0
-                self.statusMessage = self.transitionErrorMessage ?? "未连接（等待设备）"
+                self.statusMessage = self.transitionErrorMessage ?? error.localizedDescription
                 fileLog("设备离线: \(error.localizedDescription)")
                 self.channel.close()
                 self.poll()
@@ -349,20 +387,16 @@ final class ControllerVM: ObservableObject {
 
     func toggleLED() {
         guard deviceControlsEnabled else { return }
-        runSet(.ledLight, value: ledOn ? 0 : 1) { [weak self] v in
-            guard let self else { return }
-            self.ledOn = v == 1
-            // 灯开→恢复正常轮询；灯关→poll 自身转入 90s 静默心跳
-            self.poll()
-        }
+        submitSetting(.indicator, target: !ledOn)
     }
 
     func toggleMic() {
         guard deviceControlsEnabled else { return }
-        runSet(.micSwitch, value: micOn ? 0 : 1, update: { self.micOn = $0 == 1 })
+        submitSetting(.microphone, target: !micOn)
     }
 
     func toggle71() {
+        if panelPreview { surround71.toggle(); return }
         guard deviceControlsEnabled,
               transitionInterlock.begin(.deviceRestart) else { return }
         let targetState = !surround71
@@ -493,45 +527,13 @@ final class ControllerVM: ObservableObject {
     /// 若固件后续版本出现切换后失联，poll() 的自动重连 + peqPre 读回会自愈状态。
     func toggleGameMode() {
         guard deviceControlsEnabled else { return }
-        let targetGame = !gameMode
-        let preset: UInt16 = targetGame
-            ? MageProtocol.peqPresetGame
-            : MageProtocol.peqPresetHifi
-        statusMessage = targetGame ? "正在切换到游戏模式…" : "正在切换到 HiFi 模式…"
-        fileLog("音效模式切换开始 target=\(preset)")
-        let channel = channel
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                _ = try channel.send(cmd: .peqPre,
-                                     payload: MageProtocol.peqPresetBytes(preset),
-                                     set: true)
-                // 读回验证
-                let payload = try channel.send(cmd: .peqPre, timeout: 1.5)
-                let readback = MageProtocol.peqPresetValue(payload)
-                Task { @MainActor in
-                    guard let self else { return }
-                    guard readback == preset else {
-                        self.statusMessage = "模式切换读回不一致（写入 \(preset)，读回 \(readback.map(String.init) ?? "无")），请重试"
-                        fileLog(self.statusMessage)
-                        return
-                    }
-                    self.gameMode = targetGame
-                    self.statusMessage = String(format: "已连接 PID=0x%04X", self.pid)
-                    fileLog("音效模式切换完成 game=\(targetGame)")
-                }
-            } catch {
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.statusMessage = "模式切换失败: \(error)"
-                    fileLog("音效模式切换失败: \(error)")
-                }
-            }
-        }
+        submitSetting(.gameMode, target: !gameMode)
     }
 
     /// 手动重启设备（REBOOT_DEVICE 122）：设备状态异常时的硬复位手段。
     /// 重启后设备会从总线消失再重枚举，正常轮询会自动重连并读回状态。
     func rebootDevice() {
+        guard !panelPreview else { return }
         guard deviceControlsEnabled else { return }
         statusMessage = "正在重启设备…"
         fileLog("发送 REBOOT_DEVICE(122)")
@@ -590,22 +592,50 @@ final class ControllerVM: ObservableObject {
 
     func setRate(_ rate: Double) {
         guard deviceControlsEnabled else { return }
-        guard let out = AudioControl.outputDevice() else { return }
-        if AudioControl.setSampleRate(rate, device: out) {
-            sampleRate = rate
+        if panelPreview { sampleRate = rate; return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let out = AudioControl.outputDevice(),
+                  AudioControl.setSampleRate(rate, device: out) else { return }
+            Task { @MainActor in self.sampleRate = rate }
         }
     }
 
-    private func runSet(_ cmd: MageProtocol.Cmd, value: UInt8,
-                        update: @escaping (UInt8) -> Void) {
+    private func submitSetting(_ setting: DeviceSetting, target: Bool) {
+        guard let operation = settings.begin(setting, target: target) else { return }
+        pollWork?.cancel()
+        settingMessage = "正在\(target ? "开启" : "关闭")\(setting.title)…"
+        let startedAt = ProcessInfo.processInfo.systemUptime
         let channel = channel
-        DispatchQueue.global().async { [weak self] in
-            guard let self else { return }
-            do {
-                let r = try channel.send(cmd: cmd, payload: [value], set: true).first ?? value
-                Task { @MainActor in update(r) }
-            } catch {
-                Task { @MainActor in self.statusMessage = "命令失败: \(error)" }
+        let preview = panelPreview
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result<Void, Swift.Error> {
+                if preview {
+                    Thread.sleep(forTimeInterval: 0.7)
+                    if CommandLine.arguments.contains("--preview-failure") {
+                        throw DeviceSettingOperation.Error.unconfirmed
+                    }
+                } else {
+                    try operation.perform {
+                        try channel.send(cmd: $0, payload: $1, set: $2)
+                    }
+                }
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.settings.finish(operation) else { return }
+                switch result {
+                case .success:
+                    switch setting {
+                    case .indicator: self.ledOn = target
+                    case .microphone: self.micOn = target
+                    case .gameMode: self.gameMode = target
+                    }
+                    self.settingMessage = nil
+                case .failure(let error):
+                    self.settingMessage = "\(setting.title)未确认：\(error.localizedDescription)"
+                }
+                let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+                fileLog("\(preview ? "[本机预览] " : "")\(setting.title) target=\(target) elapsed=\(String(format: "%.3f", elapsed))s result=\(result)")
+                self.poll(force: self.settingMessage != nil)
             }
         }
     }
@@ -728,6 +758,7 @@ final class ControllerVM: ObservableObject {
     }
 
     func toggleHelper() {
+        if panelPreview { helperRunning.toggle(); return }
         guard helperControlEnabled else { return }
         refreshHelperState()
         guard beginHelperTransition() else { return }
@@ -1068,16 +1099,27 @@ struct MenuContent: View {
 
             // 设备开关
             VStack(spacing: 2) {
-                menuToggle("指示灯", icon: "lightbulb.max.fill",
-                           isOn: vm.ledOn, enabled: vm.deviceControlsEnabled) { vm.toggleLED() }
-                menuToggle("麦克风", icon: "mic.fill",
-                           isOn: vm.micOn, enabled: vm.deviceControlsEnabled) { vm.toggleMic() }
-                menuToggle("游戏模式", icon: "gamecontroller.fill",
-                           isOn: vm.gameMode, enabled: vm.deviceControlsEnabled) { vm.toggleGameMode() }
-                menuToggle("7.1 环绕", icon: "speaker.wave.3.fill",
-                           isOn: vm.surround71, enabled: vm.deviceControlsEnabled) { vm.toggle71() }
+                DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
+                                isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                                pending: vm.settings.pending?.setting == .indicator) { vm.toggleLED() }
+                DeviceSwitchRow(title: "麦克风", icon: "mic.fill",
+                                isOn: vm.displayedMic, enabled: vm.deviceControlsEnabled,
+                                pending: vm.settings.pending?.setting == .microphone) { vm.toggleMic() }
+                DeviceSwitchRow(title: "游戏模式", icon: "gamecontroller.fill",
+                                isOn: vm.displayedGameMode, enabled: vm.deviceControlsEnabled,
+                                pending: vm.settings.pending?.setting == .gameMode) { vm.toggleGameMode() }
+                DeviceSwitchRow(title: "7.1 环绕", icon: "speaker.wave.3.fill",
+                                isOn: vm.surround71, enabled: vm.deviceControlsEnabled,
+                                pending: vm.deviceTransitioning) { vm.toggle71() }
                 menuRow("重启设备", icon: "arrow.triangle.2.circlepath") { vm.rebootDevice() }
+                    .disabled(!vm.deviceControlsEnabled || vm.panelPreview)
             }
+
+            Text(vm.settingMessage ?? (vm.panelPreview ? "本机预览 · 模拟响应" : ""))
+                .font(.system(size: 10))
+                .foregroundStyle(vm.settings.pending == nil ? Color.secondary : Color.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
 
             Divider().padding(.vertical, 10)
 
@@ -1124,42 +1166,6 @@ struct MenuContent: View {
     private var menuRates: [Double] {
         // 全量展示设备上报的采样率（MAGE 支持 PCM 至 32bit/384kHz），不再截断前 3 个
         vm.availableRates.isEmpty ? [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000] : vm.availableRates
-    }
-
-    /// 开关行：图标 + 名称 + 迷你开关
-    private func menuToggle(_ title: String, icon: String, isOn: Bool,
-                            enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .frame(width: 16)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .font(.system(size: 12))
-                Spacer()
-                Capsule()
-                    .fill(isOn ? Color(hex: 0x34C759) : Color.primary.opacity(0.15))
-                    .frame(width: 30, height: 17)
-                    .overlay(alignment: isOn ? .trailing : .leading) {
-                        Circle()
-                            .fill(.white)
-                            .frame(width: 13, height: 13)
-                            .padding(2)
-                    }
-            }
-            .foregroundStyle(.primary)
-            .opacity(enabled ? 1 : 0.4)
-            .contentShape(Rectangle())
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
     }
 
     /// 普通按钮行

@@ -1,5 +1,6 @@
-// 按键拦截器：IOKit 独占（seize）MAGE 的 HID 设备，按配置执行动作
-// 由当前登录用户的 mage-helper 进程承担，避免 shell 动作获得额外权限
+// 数值设备筛选、按键配置与 IOHID 报告。
+// 按键配置类型与旧版独占拦截器。
+// 登录用户的 mage-helper 旧链路，不属于 App 共享监听。
 
 import Foundation
 import CoreGraphics
@@ -142,7 +143,7 @@ public final class KeyInterceptor {
                                    IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
         // Apply the exact product match before Open: the manager must not
         // seize another HID product that happens to share the vendor ID.
-        IOHIDManagerSetDeviceMatching(m, VendorChannel.deviceMatching as CFDictionary)
+        IOHIDManagerSetDeviceMatchingMultiple(m, VendorChannel.deviceMatchings as CFArray)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
         let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeSeizeDevice))
         guard r == kIOReturnSuccess else {

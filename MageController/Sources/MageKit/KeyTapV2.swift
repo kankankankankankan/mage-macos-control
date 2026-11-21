@@ -1,5 +1,7 @@
-// 免拦截 v2：App 内完成按键自定义，替代旧的 seize + helper 双进程方案。
-// 原理（POC 已实测验证，见项目 AGENTS.md 第七节）：
+// VendorChannel 的数值设备筛选、按键配置与系统媒体事件。
+// MAGE 共享按键订阅、快捷键执行与媒体事件抑制。
+// App 内按键链路，与厂商控制通道并存。
+// 共享监听与系统事件抑制：
 //   1. IOHIDManager 共享模式（不 seize）监听 MAGE 的 consumer 按键 —— 厂商通道保持在线；
 //   2. CGEventTap 拦截 NSSystemDefined 媒体键事件，与 HID 命中做 300ms 时间窗相关性匹配：
 //      判定为设备键 → 返回 nil 抑制（macOS 音量条/播放不触发）；否则放行（MacBook 音量键不受影响）。
@@ -22,6 +24,8 @@ public final class KeyTapV2 {
 
     private var manager: IOHIDManager?
     private var tapPort: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    private var eventRunLoop: CFRunLoop?
     /// 已订阅按键事件的设备（stop 时逐个关闭）
     private var openedDevices: [IOHIDDevice] = []
     private var config = KeyConfig()
@@ -55,10 +59,14 @@ public final class KeyTapV2 {
 
         // 1) 共享模式监听 HID 按键（不 seize，厂商通道不受影响）
         let m = IOHIDManagerCreate(kCFAllocatorDefault, 0)
-        IOHIDManagerSetDeviceMatching(m, VendorChannel.deviceMatching as CFDictionary)
-        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+        let loop = CFRunLoopGetCurrent()!
+        manager = m
+        eventRunLoop = loop
+        IOHIDManagerSetDeviceMatchingMultiple(m, VendorChannel.deviceMatchings as CFArray)
+        IOHIDManagerScheduleWithRunLoop(m, loop, CFRunLoopMode.defaultMode.rawValue)
         let r = IOHIDManagerOpen(m, 0)
         guard r == kIOReturnSuccess else {
+            stop()
             state = .failed("无法打开 MAGE 设备: 0x\(String(r, radix: 16))")
             return false
         }
@@ -76,15 +84,15 @@ public final class KeyTapV2 {
                                           eventsOfInterest: mask,
                                           callback: KeyTapV2.tapCallback,
                                           userInfo: nil) else {
-            IOHIDManagerClose(m, 0)
+            stop()
             state = .failed("无法创建事件监听（请在 系统设置 → 隐私与安全性 → 辅助功能 中允许本应用）")
             return false
         }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+        CFRunLoopAddSource(loop, source, .defaultMode)
 
-        manager = m
         tapPort = tap
+        tapSource = source
         KeyTapV2.active = self
         state = .running
         startTapHealthCheck()
@@ -97,7 +105,7 @@ public final class KeyTapV2 {
     private var healthTimer: DispatchSourceTimer?
     private func startTapHealthCheck() {
         healthTimer?.cancel()
-        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        let t = DispatchSource.makeTimerSource(queue: .main)
         t.schedule(deadline: .now() + 3, repeating: 3)
         t.setEventHandler { [weak self] in
             guard let self, let port = self.tapPort, self.state.isRunning else { return }
@@ -116,6 +124,9 @@ public final class KeyTapV2 {
         if let m = manager {
             IOHIDManagerRegisterDeviceMatchingCallback(m, nil, nil)
             IOHIDManagerRegisterDeviceRemovalCallback(m, nil, nil)
+            if let eventRunLoop {
+                IOHIDManagerUnscheduleFromRunLoop(m, eventRunLoop, CFRunLoopMode.defaultMode.rawValue)
+            }
             IOHIDManagerClose(m, 0)
             manager = nil
         }
@@ -123,8 +134,15 @@ public final class KeyTapV2 {
         healthTimer = nil
         if let tap = tapPort {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             tapPort = nil
         }
+        if let tapSource {
+            if let eventRunLoop { CFRunLoopRemoveSource(eventRunLoop, tapSource, .defaultMode) }
+            CFRunLoopSourceInvalidate(tapSource)
+            self.tapSource = nil
+        }
+        eventRunLoop = nil
         if KeyTapV2.active === self { KeyTapV2.active = nil }
         state = .stopped
     }
@@ -196,7 +214,7 @@ public final class KeyTapV2 {
     // MARK: - 系统事件抑制
 
     private static let tapCallback: CGEventTapCallBack = { _, type, event, _ in
-        guard let active = KeyTapV2.active else { return Unmanaged.passRetained(event) }
+        guard let active = KeyTapV2.active else { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             active.log("事件监听被系统禁用（type=\(type.rawValue)），尝试自动恢复")
             if let port = active.tapPort {
@@ -205,13 +223,13 @@ public final class KeyTapV2 {
             }
             return nil
         }
-        guard type.rawValue == 14 else { return Unmanaged.passRetained(event) }  // systemDefined
+        guard type.rawValue == 14 else { return Unmanaged.passUnretained(event) }  // systemDefined
         guard let ns = NSEvent(cgEvent: event), ns.subtype.rawValue == 8 else {   // NX_SUBTYPE_AUX_CONTROL_BUTTONS
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
         let keyCode = (ns.data1 & 0xFFFF_0000) >> 16
         let flags = ns.data1 & 0xFFFF
-        guard (flags & 0xFF00) == 0x0A00 else { return Unmanaged.passRetained(event) }  // 只处理按下沿
+        guard (flags & 0xFF00) == 0x0A00 else { return Unmanaged.passUnretained(event) }  // 只处理按下沿
 
         let now = Date()
 
@@ -246,7 +264,7 @@ public final class KeyTapV2 {
                 active.log("系统媒体键 \(keyCode) ← 放行（未匹配设备键，lastUsage=0x\(String(active.lastHIDUsage, radix: 16))，窗口=\(String(format: "%.3f", now.timeIntervalSince(active.lastHIDTime)))s）")
             }
         }
-        return Unmanaged.passRetained(event)                      // 放行：MacBook 音量键等
+        return Unmanaged.passUnretained(event)                    // 放行：MacBook 音量键等
     }
 
     /// 设备 consumer usage → NX 系统媒体键码（POC 实测：0xE9 对应 SOUND_UP 事件）

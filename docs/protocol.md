@@ -1,6 +1,7 @@
 # 协议速查（MAGE 厂商通道）
 
-设备：SNOWSKY MAGE。厂商通道 = HID 接口 **0x4022**（另一个同名 0x0144 无响应）。
+设备：SNOWSKY MAGE。当前实机厂商通道 VID/PID 为 **0x2972:0x4022**。
+筛选兼容 PID `0x4023/0x4026`，对应模式待实机验证。`0x0144` 为现场另一台 FiiO Warmer。
 帧格式：64 字节输出报告，命令 ID + payload，详见 `MageController/Sources/MageKit/MageProtocol.swift`。
 
 ## 命令表
@@ -23,17 +24,18 @@
 | 58 | channel71Gain | ? | 7.1 增益 |
 | 11 | firmwareVersion | ? | 无响应 |
 | 122 | rebootDevice | W | 设备硬重启（模式切换失联兜底；设备可能不支持，需真机验证） |
-| 1/2/4/7/8 | 音量/滤波/平衡 | — | 协议笔记待补 |
+| 1/2/4/7/8 | 音量/滤波/平衡 | — | 未整理 |
 
 ## 按键（consumer usage page 0x0C）
 
-| usage | 键 | 系统 NX 码 |
+| usage | 信号 | 系统 NX 码 |
 |-------|----|-----------|
-| 0xE9 | 音量+（右键） | 0 SOUND_UP |
-| 0xEA | 音量-（左键） | 1 SOUND_DOWN |
-| 0xCD | 播放/暂停（Menu/上/下） | 16 PLAY |
+| 0xE9 | 音量+ | 0 SOUND_UP |
+| 0xEA | 音量- | 1 SOUND_DOWN |
+| 0xCD | 播放/暂停 | 16 PLAY |
 
-mic 键不走 consumer 页，走厂商 cmd18 推送。
+物理方向不能由 usage 名称推定。同一信号只能共享映射，独立方向需逐键采样确认。
+厂商 cmd18 推送表示麦克风状态变化，不能据此证明独立按下/松开或可拦截事件。
 
 ## 指示灯（官方说明书 docs/reference/MAGE_manual.pdf 第 3 页）
 

@@ -12,13 +12,37 @@
 # 签名身份换成自己的证书名即可。
 set -e
 KEYCHAIN="$HOME/Library/Keychains/mage-dev.keychain-db"
-PW="magedev"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"; security delete-keychain "$TMP/k.keychain-db" 2>/dev/null || true' EXIT
 
 if security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "MAGE Dev Signing"; then
   echo "证书 MAGE Dev Signing 已存在，无需重复创建。"
   exit 0
+fi
+
+if [ -e "$KEYCHAIN" ]; then
+  echo "专用钥匙串已存在但未找到签名身份，请先检查现有钥匙串。" >&2
+  exit 1
+fi
+
+PW="${MAGE_SIGNING_KEYCHAIN_PASSWORD:-}"
+if [ -z "$PW" ]; then
+  if [ ! -t 0 ]; then
+    echo "请通过 MAGE_SIGNING_KEYCHAIN_PASSWORD 提供专用钥匙串密码。" >&2
+    exit 1
+  fi
+  read -r -s -p "设置专用签名钥匙串密码: " PW
+  echo
+  read -r -s -p "再次输入密码: " CONFIRM_PASSWORD
+  echo
+  if [ "$PW" != "$CONFIRM_PASSWORD" ]; then
+    echo "两次密码不一致。" >&2
+    exit 1
+  fi
+fi
+if [ -z "$PW" ]; then
+  echo "密码不能为空。" >&2
+  exit 1
 fi
 
 echo "1/5 创建专用钥匙串（mage-dev.keychain-db，与系统钥匙串隔离）…"
