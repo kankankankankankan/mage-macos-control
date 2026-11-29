@@ -1,5 +1,5 @@
 // ControllerVM 的连接、音频与按键配置状态。
-// 主窗口、状态反馈、按键行与设备线稿的悬停联动。
+// 主窗口、状态反馈、按键行与设备线稿的悬停联动。底部提供更新入口。
 // 只读诊断明确标注，写操作遵循模型门禁。
 import SwiftUI
 import MageKit
@@ -543,7 +543,8 @@ struct MainWindowView: View {
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 9))
-                Spacer()
+                Spacer(minLength: 4)
+                AppUpdateFooter()
             }
             .padding(.top, 10)
         }
@@ -606,7 +607,7 @@ struct MainWindowView: View {
     }
 
     private func bindingRow(_ row: RowID) -> some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             keycap(row)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
@@ -630,10 +631,10 @@ struct MainWindowView: View {
                 .fill(Color.primary.opacity(0.1))
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .stroke(strokeColor(strong: false), lineWidth: 1)
-            if row == .mic {
-                // 系统麦克风图标（与 macOS 菜单栏一致）
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 14, weight: .regular))
+            if let symbol = row.systemSymbol {
+                Image(systemName: symbol)
+                    .font(.system(size: row == .mic ? 14 : 16, weight: .medium))
+                    .frame(width: 24, height: 24, alignment: .center)
                     .foregroundStyle(.primary)
             } else {
                 Text(row.symbol)

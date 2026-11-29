@@ -1310,6 +1310,24 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
 
         buildPanel()
 
+        if let index = CommandLine.arguments.firstIndex(of: "--update-confirmation"),
+           CommandLine.arguments.indices.contains(index + 1) {
+            let marker = URL(fileURLWithPath: CommandLine.arguments[index + 1]).standardizedFileURL
+            let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+            if marker.lastPathComponent == "launch-confirmed",
+               marker.deletingLastPathComponent().lastPathComponent.hasPrefix("mage-update-"),
+               marker.resolvingSymlinksInPath().path.hasPrefix(temp) {
+                try? Data("launched".utf8).write(to: marker, options: .atomic)
+            }
+        }
+
+        Task {
+            while !Task.isCancelled {
+                await AppUpdateModel.shared.check(automatic: true)
+                try? await Task.sleep(for: .seconds(21_600))
+            }
+        }
+
         NotificationCenter.default.addObserver(
             self, selector: #selector(openMainWindow),
             name: .openKeysWindow, object: nil)

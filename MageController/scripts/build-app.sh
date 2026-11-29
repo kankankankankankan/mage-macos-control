@@ -6,7 +6,8 @@ ROOT="$(pwd)"
 APP="$ROOT/dist/MAGE Controller.app"
 BUILD=.build/release
 HELPER="$APP/Contents/MacOS/mage-helper"
-VERSION="${MAGE_VERSION:-0.1.1}"
+UPDATER="$APP/Contents/MacOS/mage-updater"
+VERSION="${MAGE_VERSION:-0.1.3}"
 BUILD_NUMBER="${MAGE_BUILD_NUMBER:-1}"
 REVISION="${MAGE_SOURCE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 
@@ -21,6 +22,7 @@ mkdir -p "$APP/Contents/MacOS"
 
 cp "$BUILD/MageControllerApp" "$APP/Contents/MacOS/MAGE Controller"
 cp "$BUILD/mage-helper"       "$HELPER"
+cp "$BUILD/mage-updater"      "$UPDATER"
 mkdir -p "$APP/Contents/Resources"
 cp "$ROOT/AppIcon.icns"       "$APP/Contents/Resources/AppIcon.icns"
 
@@ -43,6 +45,8 @@ cat > "$APP/Contents/Info.plist" << EOF
     <string>APPL</string>
     <key>CFBundleExecutable</key>
     <string>MAGE Controller</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSUIElement</key>
@@ -63,13 +67,16 @@ if [ "${MAGE_ADHOC_SIGN:-0}" != "1" ] && [ -n "${MAGE_SIGNING_KEYCHAIN_PASSWORD:
 fi
 if [ "${MAGE_ADHOC_SIGN:-0}" != "1" ] && security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "MAGE Dev Signing"; then
   codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$HELPER"
+  codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$UPDATER"
   codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$APP"
 else
   echo "使用 adhoc 签名（重新构建后系统权限可能需要重新授予）" >&2
   codesign --force --sign - "$HELPER"
+  codesign --force --sign - "$UPDATER"
   codesign --force --sign - "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 codesign --verify --strict --verbose=2 "$HELPER"
+codesign --verify --strict --verbose=2 "$UPDATER"
 echo "已生成: $APP"
 echo "helper: $HELPER"

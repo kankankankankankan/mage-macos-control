@@ -12,6 +12,11 @@ let package = Package(
             path: "Sources/mage-helper"
         ),
         .executableTarget(
+            name: "mage-updater",
+            dependencies: ["MageKit"],
+            path: "Sources/mage-updater"
+        ),
+        .executableTarget(
             name: "MageControllerApp",
             dependencies: ["MageKit"],
             path: "Sources/MageControllerApp"

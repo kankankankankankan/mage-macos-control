@@ -112,20 +112,26 @@ struct DeviceLineArt: View {
             .allowsHitTesting(false)
         }
         .overlay {
-            // 键位符号（▲▼ 与 M，与机身印刷一致）
-            ZStack {
-                Text("▲").font(.system(size: 7)).foregroundStyle(.primary.opacity(0.8))
-                    .position(x: 61.5, y: 40)
-                Text("▼").font(.system(size: 7)).foregroundStyle(.primary.opacity(0.8))
-                    .position(x: 61.5, y: 81)
-                Text("M").font(.system(size: 10)).foregroundStyle(.primary.opacity(0.8))
-                    .position(x: 140, y: 51)
-                // 系统麦克风图标（与 macOS 菜单栏一致）；位置 = 按钮心 (442.85,176.25) × s(0.42)
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 11))
+            GeometryReader { geometry in
+                let scale = min(geometry.size.width / 550, geometry.size.height / 300)
+                ForEach([DeviceKey.up, .down, .menu, .mic], id: \.self) { key in
+                    let bounds = key.diagramBounds
+                    Group {
+                        if key == .mic {
+                            Image(systemName: "mic.fill").font(.system(size: 26 * scale))
+                        } else if key == .menu {
+                            Text("M").font(.system(size: 24 * scale))
+                        } else {
+                            Image(systemName: key == .up ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+                                .font(.system(size: 15 * scale))
+                        }
+                    }
                     .foregroundStyle(.primary.opacity(0.85))
-                    .position(x: 186, y: 74)
+                    .frame(width: bounds.width * scale, height: bounds.height * scale)
+                    .position(x: bounds.midX * scale, y: bounds.midY * scale)
+                }
             }
+            .allowsHitTesting(false)
         }
         } // TimelineView
     }

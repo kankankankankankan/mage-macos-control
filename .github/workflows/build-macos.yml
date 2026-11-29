@@ -7,7 +7,7 @@ on:
         description: "Release version, for example 0.1.1 (must be new)"
         required: true
         type: string
-        default: "0.1.1"
+        default: "0.1.3"
 
 permissions:
   contents: write
@@ -65,7 +65,7 @@ jobs:
           assert info["CFBundleShortVersionString"] == os.environ["MAGE_VERSION"]
           assert info["CFBundleVersion"] == os.environ["MAGE_BUILD_NUMBER"]
           assert info["MAGESourceRevision"] == os.environ["GITHUB_SHA"]
-          for relative in ["Contents/MacOS/MAGE Controller", "Contents/MacOS/mage-helper", "Contents/Resources/AppIcon.icns"]:
+          for relative in ["Contents/MacOS/MAGE Controller", "Contents/MacOS/mage-helper", "Contents/MacOS/mage-updater", "Contents/Resources/AppIcon.icns"]:
               assert (app / relative).is_file(), relative
           metadata = {
               "version": info["CFBundleShortVersionString"],
@@ -97,7 +97,15 @@ jobs:
         run: |
           set -euo pipefail
           notes="$RUNNER_TEMP/release-notes.md"
-          cat > "$notes" << EOF
+          python3 - <<'PY' > "$notes"
+          import os, pathlib, re
+          text = pathlib.Path("CHANGELOG.md").read_text()
+          version = re.escape(os.environ["MAGE_VERSION"])
+          match = re.search(r"^## " + version + r"\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          if match:
+              print(match.group(1).strip() + "\n")
+          PY
+          cat >> "$notes" << EOF
           macOS 15+ / Apple Silicon (ARM64).
 
           Download the MAGE-Controller ZIP below and extract MAGE Controller.app.
@@ -109,5 +117,5 @@ jobs:
           EOF
           gh release create "v$MAGE_VERSION" "$RUNNER_TEMP"/mage-artifacts/* \
             --target "$GITHUB_SHA" --title "MAGE Controller $MAGE_VERSION" \
-            --notes-file "$notes" --latest
+            --notes-file "$notes" --generate-notes --latest
           gh release view "v$MAGE_VERSION" --json url,assets

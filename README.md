@@ -31,6 +31,11 @@ Actions 的 Artifacts 同时保留一份副本。工作流仅手动触发，不�
 
 App 的 Info.plist 与 `build-info.json` 记录版本、构建号和源码提交，便于核对新旧安装包。
 
+主窗口右下角提供在线更新、Release 更新日志和下载进度。
+首次安装含更新组件的版本后，可在应用内安装后续正式 Release。
+安装前验证 SHA-256、App 版本和签名，安装失败时恢复旧 App。
+更新日志维护在 [CHANGELOG.md](CHANGELOG.md)，发布时写入 Release 正文。
+
 云端使用临时签名（adhoc），无需上传个人证书或钥匙串密码，产物未经 Apple 公证。
 首次打开和后续替换 App 时，按系统提示重新授予输入监控与辅助功能权限。
 

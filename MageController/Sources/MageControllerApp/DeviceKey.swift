@@ -18,6 +18,17 @@ enum DeviceKey: String, CaseIterable {
     }
 
     var isRound: Bool { self == .menu || self == .mic }
+
+    var systemSymbol: String? {
+        switch self {
+        case .left: "arrow.left"
+        case .right: "arrow.right"
+        case .up: "arrow.up"
+        case .down: "arrow.down"
+        case .mic: "mic.fill"
+        case .menu: nil
+        }
+    }
 }
 
 enum KeyHoverStyle {
