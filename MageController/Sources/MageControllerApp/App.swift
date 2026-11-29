@@ -470,9 +470,10 @@ final class ControllerVM: ObservableObject {
                         transitionID: transitionID
                     )
                 case .recoveryFailure(let detail):
-                    // 重启兜底：命令可能已执行但设备未恢复，尝试 REBOOT_DEVICE(122) 救活
-                    self.attemptRebootRecovery(
-                        afterFailure: "7.1 未在 20 秒成功判定窗口内恢复：\(detail)。",
+                    // Do not send a second device write after a failed re-enumeration.
+                    // The normal poll loop keeps watching for a late USB/HID appearance.
+                    self.finish71TransitionFailure(
+                        "7.1 未在 20 秒内恢复：\(detail)。已停止自动重启，继续等待 USB 重新出现。",
                         transitionID: transitionID
                     )
                 }
@@ -557,40 +558,6 @@ final class ControllerVM: ObservableObject {
                     self.statusMessage = "重启命令失败: \(error)"
                     fileLog("REBOOT_DEVICE 失败: \(error)")
                 }
-            }
-        }
-    }
-
-    /// 切换失败后兜底：等通道恢复可写后发 REBOOT_DEVICE(122)，之后正常轮询自动重连。
-    private func attemptRebootRecovery(afterFailure failedMessage: String, transitionID: UUID) {
-        fileLog("尝试 REBOOT_DEVICE 兜底")
-        let channel = channel
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let deadline = ProcessInfo.processInfo.systemUptime + 15
-            var lastError = ""
-            while ProcessInfo.processInfo.systemUptime < deadline {
-                do {
-                    if try channel.open() {
-                        try channel.send(cmd: .rebootDevice, payload: [], set: true)
-                        fileLog("REBOOT_DEVICE(122) 兜底已发送，等待重枚举")
-                        Task { @MainActor in
-                            self?.finish71TransitionFailure(
-                                failedMessage + "已发送设备重启命令，若 10 秒内仍未恢复请重新插拔 USB",
-                                transitionID: transitionID
-                            )
-                        }
-                        return
-                    }
-                } catch {
-                    lastError = error.localizedDescription
-                }
-                Thread.sleep(forTimeInterval: 1)
-            }
-            Task { @MainActor in
-                self?.finish71TransitionFailure(
-                    failedMessage + "重启兜底未成功（\(lastError)），请重新插拔 MAGE USB",
-                    transitionID: transitionID
-                )
             }
         }
     }

@@ -23,7 +23,7 @@
 | 56 | channel71Switch | RW | 7.1 虚拟环绕开关 |
 | 58 | channel71Gain | ? | 7.1 增益 |
 | 11 | firmwareVersion | ? | 无响应 |
-| 122 | rebootDevice | W | 设备硬重启（模式切换失联兜底；设备可能不支持，需真机验证） |
+| 122 | rebootDevice | W | 设备硬重启（仅用户主动执行；设备可能不支持） |
 | 1/2/4/7/8 | 音量/滤波/平衡 | — | 未整理 |
 
 ## 按键（consumer usage page 0x0C）

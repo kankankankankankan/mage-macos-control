@@ -271,7 +271,6 @@ public final class VendorChannel: @unchecked Sendable {
         [
             kIOHIDVendorIDKey: vendorID,
             kIOHIDProductIDKey: 0x4022,
-            kIOHIDProductKey: productName,
         ]
     }
 

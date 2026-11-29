@@ -439,7 +439,8 @@ final class MageKitTests: XCTestCase {
     func testHIDMatchingIsLimitedToPhysicalMageAndExcludesVirtualKeyboard() {
         let matching = VendorChannel.deviceMatching
         XCTAssertEqual(matching[kIOHIDVendorIDKey] as? Int, VendorChannel.vendorID)
-        XCTAssertEqual(matching[kIOHIDProductKey] as? String, VendorChannel.productName)
+        XCTAssertEqual(matching[kIOHIDProductIDKey] as? Int, 0x4022)
+        XCTAssertNil(matching[kIOHIDProductKey])
         XCTAssertNotEqual(VendorChannel.virtualKeyboardVendorID, VendorChannel.vendorID)
     }
 
