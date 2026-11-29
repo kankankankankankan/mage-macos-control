@@ -43,6 +43,7 @@ final class ControllerVM: ObservableObject {
     @Published var helperEnabled = false
     @Published var helperTransitioning = false
     @Published var helperStatusMessage: String?
+    @Published var helperPermissionHelp = false
     @Published var bindingStatusMessage: String?
     @Published var statusMessage = "未连接"
     @Published private(set) var settings = DeviceSettingState()
@@ -785,13 +786,19 @@ final class ControllerVM: ObservableObject {
         // 免拦截 v2：按键识别 + 系统事件抑制全部在 App 内完成，不再启动 mage-helper。
         // 先清理可能在跑的旧 helper（seize 会独占设备，与共享监听冲突）。
         stopLegacyHelpers()
-        // CGEventTap 需要辅助功能权限；未授权时弹系统授权框
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        guard AXIsProcessTrustedWithOptions(opts) else {
-            helperStatusMessage = "需要辅助功能权限：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许 MAGE Controller 后重新开启"
-            finishHelperTransition()
-            return
-        }
+        // Read the current TCC state without opening System Settings on every toggle.
+        // The user can grant the permission in System Settings and retry the switch.
+        let accessibility = AXIsProcessTrusted()
+        let listenEvents = CGPreflightListenEventAccess()
+        let postEvents = CGPreflightPostEventAccess()
+        fileLog(
+            "按键拦截权限检查: accessibility=\(accessibility), "
+                + "listenEvents=\(listenEvents), postEvents=\(postEvents), "
+                + "bundle=\(Bundle.main.bundleURL.path)"
+        )
+        let permissions = KeyAccessPermissions(accessibility: accessibility,
+                                               listenEvents: listenEvents, postEvents: postEvents)
+        helperPermissionHelp = false
         keyTap.updateConfig(loadConfig())
         keyTap.onLog = { fileLog("[按键] " + $0) }
         keyTap.onActionError = { [weak self] message in
@@ -801,7 +808,10 @@ final class ControllerVM: ObservableObject {
             }
         }
         guard keyTap.start() else {
-            helperStatusMessage = keyTap.failureReason ?? "按键拦截启动失败"
+            helperPermissionHelp = true
+            helperStatusMessage = permissions.startFailureMessage(
+                keyTap.failureReason ?? "按键拦截启动失败"
+            )
             finishHelperTransition()
             return
         }
@@ -814,6 +824,14 @@ final class ControllerVM: ObservableObject {
         finishHelperTransition()
         fileLog("按键拦截已启动（免拦截 v2，App 内）")
         return
+    }
+
+    func openHelperPermissionSettings() {
+        let pane = CGPreflightPostEventAccess() || AXIsProcessTrusted()
+            ? "Privacy_ListenEvent" : "Privacy_Accessibility"
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// 停掉旧版 seize helper（若还在跑），避免独占设备
@@ -964,6 +982,7 @@ final class ControllerVM: ObservableObject {
         keyTap.stop()
         stopLegacyHelpers()
         helperRunning = false
+        helperPermissionHelp = false
         if persistPreference {
             applyStopPreference()
         } else {

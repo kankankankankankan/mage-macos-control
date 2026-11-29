@@ -57,11 +57,26 @@ public final class KeyTapV2 {
     public func start() -> Bool {
         stop()
 
-        // 1) 共享模式监听 HID 按键（不 seize，厂商通道不受影响）
-        let m = IOHIDManagerCreate(kCFAllocatorDefault, 0)
         let loop = CFRunLoopGetCurrent()!
-        manager = m
         eventRunLoop = loop
+        // Try the actual non-listen-only tap first. Preflight results are diagnostic;
+        // they must not veto a working tap or cause implicit HID access requests.
+        let mask = CGEventMask(1 << 14)
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
+                                          place: .headInsertEventTap,
+                                          options: .defaultTap,
+                                          eventsOfInterest: mask,
+                                          callback: KeyTapV2.tapCallback,
+                                          userInfo: nil) else {
+            stop()
+            state = .failed("无法创建系统媒体事件监听")
+            return false
+        }
+        tapPort = tap
+
+        // 共享模式监听 HID 按键（不 seize，厂商通道不受影响）
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, 0)
+        manager = m
         IOHIDManagerSetDeviceMatchingMultiple(m, VendorChannel.deviceMatchings as CFArray)
         IOHIDManagerScheduleWithRunLoop(m, loop, CFRunLoopMode.defaultMode.rawValue)
         let r = IOHIDManagerOpen(m, 0)
@@ -76,22 +91,9 @@ public final class KeyTapV2 {
         IOHIDManagerRegisterDeviceMatchingCallback(m, KeyTapV2.deviceMatched, ctx)
         IOHIDManagerRegisterDeviceRemovalCallback(m, KeyTapV2.deviceRemoved, ctx)
 
-        // 2) CGEventTap 抑制系统媒体键（mask 只收 systemDefined）
-        let mask = CGEventMask(1 << 14)
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap,
-                                          place: .headInsertEventTap,
-                                          options: .defaultTap,
-                                          eventsOfInterest: mask,
-                                          callback: KeyTapV2.tapCallback,
-                                          userInfo: nil) else {
-            stop()
-            state = .failed("无法创建事件监听（请在 系统设置 → 隐私与安全性 → 辅助功能 中允许本应用）")
-            return false
-        }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(loop, source, .defaultMode)
 
-        tapPort = tap
         tapSource = source
         KeyTapV2.active = self
         state = .running

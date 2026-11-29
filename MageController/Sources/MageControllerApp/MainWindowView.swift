@@ -480,14 +480,6 @@ struct MainWindowView: View {
                                 .padding(.top, 8)
                         }
 
-                        Text("点击快捷键可重新录入")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 12)
-                        Text("上、下、菜单键共用绑定，修改同步生效")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 3)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -498,10 +490,10 @@ struct MainWindowView: View {
                     }
                 }
             }
+            .frame(maxHeight: shellRow == nil ? 317 : .infinity)
             .padding(.top, 12)
 
             Divider()
-                .padding(.top, 8)
 
             Toggle(isOn: Binding(get: { vm.helperRunning }, set: { _ in vm.toggleHelper() })) {
                 Label("按键拦截", systemImage: "keyboard.badge.ellipsis")
@@ -524,6 +516,14 @@ struct MainWindowView: View {
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .topLeading)
                 .help(helperStatusText)
+
+            if vm.helperPermissionHelp {
+                Button("检查系统权限…") { vm.openHelperPermissionSettings() }
+                    .buttonStyle(.link)
+                    .font(.system(size: 10))
+            }
+
+            Spacer(minLength: 0)
 
             // 作者与项目链接
             HStack(spacing: 4) {
@@ -619,6 +619,7 @@ struct MainWindowView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .frame(height: 40, alignment: .center)
             Spacer()
             pill(row)
         }
