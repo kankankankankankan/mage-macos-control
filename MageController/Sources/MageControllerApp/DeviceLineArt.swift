@@ -1,6 +1,5 @@
-// 已确认灯态、7.1 状态与采样率。
-// 设备线稿与可渐亮渐灭的四颗指示灯。
-// 灯态展示层，等待中的目标由开关行单独标识。
+// Confirmed lamp states and the mapping row's visual key identity.
+// Renders device lamps and a separate hover overlay without changing device state.
 import SwiftUI
 
 // MARK: - 设备线稿（严格按设计稿 550×300 坐标系，55×30mm 实机比例）
@@ -11,6 +10,9 @@ struct DeviceLineArt: View {
     var s71On: Bool
     var micOn: Bool
     var rate: Double
+    var highlightedKey: DeviceKey? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // 7.1 灯官方定义为「8 声道闪烁 / 2 声道常亮」，开启时用 TimelineView 驱动闪烁
@@ -70,6 +72,28 @@ struct DeviceLineArt: View {
                             cornerRadius: 14),
                        with: .color(line.opacity(0.3)), lineWidth: 2.38)
 
+        }
+        .overlay {
+            GeometryReader { geometry in
+                let scale = min(geometry.size.width / 550, geometry.size.height / 300)
+                let tint = KeyHoverStyle.tint(for: colorScheme)
+                ForEach(DeviceKey.allCases, id: \.self) { key in
+                    let bounds = key.diagramBounds
+                    let localBounds = CGRect(x: 0, y: 0, width: bounds.width * scale, height: bounds.height * scale)
+                    let shape = key.isRound
+                        ? Path(ellipseIn: localBounds)
+                        : Path(roundedRect: localBounds, cornerRadius: 7 * scale)
+                    shape
+                        .fill(tint.opacity(0.3))
+                        .overlay { shape.stroke(tint.opacity(0.85), lineWidth: 1) }
+                        .frame(width: bounds.width * scale, height: bounds.height * scale)
+                        .position(x: bounds.midX * scale, y: bounds.midY * scale)
+                        .opacity(highlightedKey == key ? 1 : 0)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlightedKey == key)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .overlay {
             GeometryReader { geometry in

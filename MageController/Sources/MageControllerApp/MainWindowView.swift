@@ -1,5 +1,5 @@
 // ControllerVM 的连接、音频与按键配置状态。
-// 主窗口、状态反馈与设备操作入口。
+// 主窗口、状态反馈、按键行与设备线稿的悬停联动。
 // 只读诊断明确标注，写操作遵循模型门禁。
 import SwiftUI
 import MageKit
@@ -153,10 +153,11 @@ struct MainWindowView: View {
     @State private var recordingRow: RowID? = nil
     @State private var shellRow: RowID? = nil
     @State private var shellDraft = ""
+    @State private var hoveredRow: RowID? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    enum RowID: String, CaseIterable {
-        case left, right, up, down, menu, mic
-    }
+    typealias RowID = DeviceKey
 
     var body: some View {
         ZStack {
@@ -203,7 +204,7 @@ struct MainWindowView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .background(WindowConfigurator())
         .onAppear { config = vm.loadConfig() }
-        .onDisappear { recorder.stop(); recordingRow = nil }
+        .onDisappear { recorder.stop(); recordingRow = nil; hoveredRow = nil }
         .onChange(of: recorder.capturedName) { _, name in
             guard let name, let row = recordingRow else { return }
             recordingRow = nil
@@ -274,7 +275,8 @@ struct MainWindowView: View {
                 gameOn: vm.ledOn && vm.gameMode,
                 s71On: vm.ledOn && vm.surround71,
                 micOn: vm.ledOn && vm.micOn,
-                rate: vm.sampleRate
+                rate: vm.sampleRate,
+                highlightedKey: hoveredRow
             )
             .frame(width: 231, height: 126)
             .frame(maxWidth: .infinity)
@@ -452,7 +454,24 @@ struct MainWindowView: View {
                                     .frame(height: 1)
                             }
                             bindingRow(row)
+                                .padding(.horizontal, 8)
                                 .frame(height: 52)
+                                .background {
+                                    let tint = KeyHoverStyle.tint(for: colorScheme)
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(tint.opacity(hoveredRow == row ? 0.14 : 0))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(tint.opacity(hoveredRow == row ? 0.35 : 0), lineWidth: 1)
+                                        }
+                                        .padding(.vertical, 4)
+                                }
+                                .contentShape(Rectangle())
+                                .onHover { inside in
+                                    if inside { hoveredRow = row }
+                                    else if hoveredRow == row { hoveredRow = nil }
+                                }
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hoveredRow == row)
                         }
 
                         if let row = shellRow {
@@ -593,9 +612,11 @@ struct MainWindowView: View {
                 Text(row.title)
                     .font(.system(size: 13))
                     .foregroundStyle(.primary)
-                Text(row.caption)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
+                if !row.caption.isEmpty {
+                    Text(row.caption)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             pill(row)
@@ -730,44 +751,6 @@ struct MainWindowView: View {
 
 // MARK: - 行定义
 
-private extension MainWindowView.RowID {
-    var title: String {
-        switch self {
-        case .left: return "左键"
-        case .right: return "右键"
-        case .up: return "上键"
-        case .down: return "下键"
-        case .menu: return "菜单键"
-        case .mic: return "麦克风键"
-        }
-    }
-    var caption: String {
-        switch self {
-        case .left: return "默认 音量 −"
-        case .right: return "默认 音量 +"
-        case .up: return "与菜单键同步"
-        case .down: return "与菜单键同步"
-        case .menu: return "与上、下键同步"
-        case .mic: return "语音输入键"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .left: return "←"
-        case .right: return "→"
-        case .up: return "↑"
-        case .down: return "↓"
-        case .menu: return "M"
-        case .mic: return ""
-        }
-    }
-    var defaultAction: KeyAction {
-        switch self {
-        case .mic: return .keystroke(key: "f13", modifiers: [])
-        default: return .block
-        }
-    }
-}
 
 private extension KeyAction {
     var isKeystroke: Bool {
