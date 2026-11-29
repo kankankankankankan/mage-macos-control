@@ -1,0 +1,41 @@
+name: Build macOS App
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      MAGE_ADHOC_SIGN: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Run Release tests
+        run: bash build.sh --test
+
+      - name: Build and verify signed app
+        run: bash build.sh
+
+      - name: Archive app and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/mage-artifacts"
+          mkdir -p "$output"
+          archive="MAGE-Controller-$(uname -m).zip"
+          ditto -c -k --sequesterRsrc --keepParent "MageController/dist/MAGE Controller.app" "$output/$archive"
+          cd "$output"
+          shasum -a 256 "$archive" > "$archive.sha256"
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAGE-Controller-${{ runner.arch }}
+          path: ${{ runner.temp }}/mage-artifacts/*
+          if-no-files-found: error

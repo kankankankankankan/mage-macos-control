@@ -1,31 +1,32 @@
-# Publish only the main application project.
-/*
-!/.gitignore
-!/MageController/
-/MageController/*
-!/MageController/Package.swift
-!/MageController/AppIcon.icns
-!/MageController/Sources/
-!/MageController/Tests/
-!/MageController/scripts/
-
-# Keep local instructions, captures, configuration, and signing material private.
-*.md
+# Build products and local machine state
 .DS_Store
 .build/
 dist/
-.codex/
-.claude/
-.agents/
-.skills/
-.alma-snapshots/
-.bees/
 .env
 .env.*
+*.log
 *.keychain
 *.keychain-db
 *.p12
 *.pfx
 *.pem
 *.key
-*.log
+
+# Local development instructions and investigation records
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+SKILL.md
+HANDOFF*.md
+.codex/
+.claude/
+.agents/
+.skills/
+.alma-snapshots/
+.bees/
+docs/dev-log.md
+
+# Archived experiments and editable design sources stay local
+/MageKeys/
+/v2-poc/
+/design/
