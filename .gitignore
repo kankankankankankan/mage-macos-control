@@ -1,23 +1,25 @@
+# Publish only the main application project.
+/*
+!/.gitignore
+!/MageController/
+/MageController/*
+!/MageController/Package.swift
+!/MageController/AppIcon.icns
+!/MageController/Sources/
+!/MageController/Tests/
+!/MageController/scripts/
+
+# Keep local instructions, captures, configuration, and signing material private.
+*.md
 .DS_Store
 .build/
 dist/
-MageKeys/mage-*
-
-# Local development instructions and investigation records
-AGENTS.md
-CLAUDE.md
-GEMINI.md
-SKILL.md
-HANDOFF*.md
-docs/dev-log.md
-MageKeys/协议笔记.md
 .codex/
 .claude/
 .agents/
+.skills/
 .alma-snapshots/
 .bees/
-
-# Local configuration and signing material
 .env
 .env.*
 *.keychain
