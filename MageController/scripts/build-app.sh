@@ -6,6 +6,13 @@ ROOT="$(pwd)"
 APP="$ROOT/dist/MAGE Controller.app"
 BUILD=.build/release
 HELPER="$APP/Contents/MacOS/mage-helper"
+VERSION="${MAGE_VERSION:-0.1.1}"
+BUILD_NUMBER="${MAGE_BUILD_NUMBER:-1}"
+REVISION="${MAGE_SOURCE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "无效版本号: $VERSION" >&2; exit 2; }
+[[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || { echo "无效构建号" >&2; exit 2; }
+[[ "$REVISION" == unknown || "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "无效源码提交号" >&2; exit 2; }
 
 swift build -c release
 
@@ -17,7 +24,7 @@ cp "$BUILD/mage-helper"       "$HELPER"
 mkdir -p "$APP/Contents/Resources"
 cp "$ROOT/AppIcon.icns"       "$APP/Contents/Resources/AppIcon.icns"
 
-cat > "$APP/Contents/Info.plist" << 'EOF'
+cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -27,9 +34,11 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
     <key>CFBundleName</key>
     <string>MAGE Controller</string>
     <key>CFBundleVersion</key>
-    <string>0.1</string>
+    <string>$BUILD_NUMBER</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1</string>
+    <string>$VERSION</string>
+    <key>MAGESourceRevision</key>
+    <string>$REVISION</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>

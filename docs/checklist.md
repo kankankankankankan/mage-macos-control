@@ -3,7 +3,8 @@
 每次大改动后过一遍。最后更新：2026-11-22。
 
 自动回归：在仓库根目录运行 `bash build.sh --test`。实机测试默认跳过。
-云端手动构建：Actions → Build macOS App → Run workflow。
+云端手动构建：Actions → Build macOS App → Run workflow，填写未使用的版本号。
+验收时核对运行提交、Release 标签、ZIP 校验值及 build-info.json，并确认 Release 附件已上传。
 下表是验收步骤，列出的预期不代表当前实机全部通过。只读验收不执行写入行。
 
 ## 一、连接与状态验证（实机操作需显式启用）

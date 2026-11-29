@@ -20,10 +20,14 @@ FiiO / SNOWSKY MAGE HiFi 游戏声卡的 macOS 第三方控制软件。
 
 ## 云端手动编译
 
-在本仓库 **Actions → Build macOS App → Run workflow** 中选择 `main`。
-流程会运行 Release 测试、构建 App、严格验证签名，并上传 ZIP 与 SHA-256 校验文件。
-成功后在该次运行页面的 **Artifacts** 下载 `MAGE-Controller-…`。
-工作流仅手动触发，不创建 Release，不连接真实设备。
+在本仓库 **Actions → Build macOS App → Run workflow** 中选择 `main`，
+填写新版本号（默认 `0.1.1`）。已发布的版本不能重复使用。
+流程会运行 Release 测试、构建 App、严格验签、解压复验与 SHA-256 校验，
+然后创建对应版本的 **GitHub Release**，上传安装 ZIP、校验文件与 `build-info.json`。
+成功后直接从仓库 **Releases** 下载 `MAGE-Controller-版本-arm64.zip`。
+Actions 的 Artifacts 同时保留一份副本。工作流仅手动触发，不连接真实设备。
+
+App 的 Info.plist 与 `build-info.json` 记录版本、构建号和源码提交，便于核对新旧安装包。
 
 云端使用临时签名（adhoc），无需上传个人证书或钥匙串密码，产物未经 Apple 公证。
 首次打开和后续替换 App 时，按系统提示重新授予输入监控与辅助功能权限。

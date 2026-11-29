@@ -971,54 +971,6 @@ final class ControllerVM: ObservableObject {
         }
         finishHelperTransition()
         fileLog("按键拦截已停止（免拦截 v2）")
-        return
-        guard let executableURL = helperURL, let pid = controlledHelperPID() else {
-            helperRunning = false
-            if persistPreference {
-                applyStopPreference()
-            } else {
-                helperStatusMessage = nil
-            }
-            finishHelperTransition()
-            return
-        }
-        guard HelperProcessInspector.matches(pid: pid, executableURL: executableURL) else {
-            helperStatusMessage = "拒绝停止：helper 进程身份已变化"
-            finishHelperTransition()
-            return
-        }
-
-        helperStopRequested = true
-        helperStatusMessage = "正在停止按键拦截…"
-        guard kill(pid, SIGTERM) == 0 else {
-            finishHelperTransition()
-            helperStopRequested = false
-            helperStatusMessage = "按键拦截停止失败：\(String(cString: strerror(errno)))"
-            return
-        }
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            for _ in 0..<20 {
-                try? await Task.sleep(for: .milliseconds(100))
-                if !HelperProcessInspector.matches(pid: pid, executableURL: executableURL) { break }
-            }
-            guard !HelperProcessInspector.matches(pid: pid, executableURL: executableURL) else {
-                self.finishHelperTransition()
-                self.helperStopRequested = false
-                self.helperStatusMessage = "按键拦截停止失败：进程未退出"
-                return
-            }
-            self.helperRunning = false
-            self.helperStopRequested = false
-            if persistPreference {
-                self.applyStopPreference()
-            } else {
-                self.helperStatusMessage = nil
-            }
-            self.finishHelperTransition()
-            fileLog("按键拦截已停止 PID=\(pid)")
-        }
     }
 
     func stopHelperForAppTermination() {
