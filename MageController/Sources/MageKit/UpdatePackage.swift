@@ -1,5 +1,5 @@
 // [INPUT]: Validated release assets, current app bundle, and a URLSession client
-// [OUTPUT]: Verified sibling app and standalone installer executable
+// [OUTPUT]: Verified staged app outside Applications and standalone installer executable
 // [POS]: Background package preparation. It never mutates the installed app.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import CryptoKit
@@ -20,15 +20,12 @@ public actor UpdatePackage {
         try release.validate()
         let fm = FileManager.default
         let parent = currentApp.deletingLastPathComponent()
-        guard currentApp.pathExtension == "app", fm.isWritableFile(atPath: parent.path),
+        guard currentApp.lastPathComponent == "MAGE Controller.app",
+              UpdateLaunchPolicy.permits(currentApp), fm.isWritableFile(atPath: parent.path),
               fm.isWritableFile(atPath: currentApp.path), !currentApp.path.contains("/AppTranslocation/")
         else { throw AppUpdateError.processFailed("请先将 App 移到有写入权限的应用程序目录，再重试") }
-        let workerSource = currentApp.appendingPathComponent("Contents/MacOS/mage-updater")
-        guard fm.isExecutableFile(atPath: workerSource.path) else {
-            throw AppUpdateError.processFailed("此版本缺少更新组件，请手动安装一次新版")
-        }
         let work = fm.temporaryDirectory.appendingPathComponent("mage-update-\(UUID().uuidString)")
-        let staged = parent.appendingPathComponent(".MAGE-update-\(UUID().uuidString).app")
+        let staged = work.appendingPathComponent("MAGE Controller.app")
         try fm.createDirectory(at: work, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
         var succeeded = false
@@ -55,7 +52,8 @@ public actor UpdatePackage {
         try Self.validateBundle(app, expectedVersion: release.version!)
         try fm.copyItem(at: app, to: staged)
         let worker = work.appendingPathComponent("mage-updater")
-        try fm.copyItem(at: workerSource, to: worker)
+        // Always use the verified release's installer, never the installed version's updater.
+        try fm.copyItem(at: app.appendingPathComponent("Contents/MacOS/mage-updater"), to: worker)
         succeeded = true
         return Prepared(stagedApp: staged, worker: worker)
     }
@@ -90,6 +88,8 @@ public actor UpdatePackage {
         guard values.isSymbolicLink != true,
               let bundle = Bundle(url: app),
               bundle.bundleIdentifier == "com.fiio.mage-controller",
+              bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == "MAGE Controller",
+              bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == "MAGE Controller",
               AppVersion(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") == expectedVersion
         else { throw AppUpdateError.invalidRelease("App 标识或版本不符") }
         let root = app.resolvingSymlinksInPath().path + "/"

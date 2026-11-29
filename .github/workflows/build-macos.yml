@@ -7,7 +7,7 @@ on:
         description: "Release version, for example 0.1.1 (must be new)"
         required: true
         type: string
-        default: "0.1.4"
+        default: "0.1.5"
 
 permissions:
   contents: write
@@ -65,6 +65,8 @@ jobs:
           assert info["CFBundleShortVersionString"] == os.environ["MAGE_VERSION"]
           assert info["CFBundleVersion"] == os.environ["MAGE_BUILD_NUMBER"]
           assert info["MAGESourceRevision"] == os.environ["GITHUB_SHA"]
+          assert info["CFBundleName"] == "MAGE Controller"
+          assert info["CFBundleDisplayName"] == "MAGE Controller"
           for relative in ["Contents/MacOS/MAGE Controller", "Contents/MacOS/mage-helper", "Contents/MacOS/mage-updater", "Contents/Resources/AppIcon.icns"]:
               assert (app / relative).is_file(), relative
           metadata = {

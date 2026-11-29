@@ -93,6 +93,27 @@ final class AppUpdateModel: ObservableObject {
                 try? FileManager.default.removeItem(at: prepared.worker.deletingLastPathComponent())
                 throw error
             }
+            let readyURL = prepared.worker.deletingLastPathComponent().appendingPathComponent("worker-ready")
+            var ready = false
+            for _ in 0..<50 {
+                if (try? String(contentsOf: readyURL, encoding: .utf8)) == Bundle.main.bundleURL.path {
+                    ready = true
+                    break
+                }
+                if !worker.isRunning { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard ready else {
+                if worker.isRunning { worker.terminate() }
+                for _ in 0..<10 {
+                    if !worker.isRunning { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                if !worker.isRunning {
+                    try? FileManager.default.removeItem(at: prepared.worker.deletingLastPathComponent())
+                }
+                throw AppUpdateError.processFailed("更新组件未确认启动，当前 App 保持运行；请查看更新日志")
+            }
             state = .installing
             NSApp.terminate(nil)
         } catch {

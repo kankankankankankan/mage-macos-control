@@ -102,6 +102,10 @@ final class ControllerVM: ObservableObject {
     }
 
     init() {
+        guard UpdateLaunchPolicy.permitsCurrentProcess() else {
+            statusMessage = "请从正式安装目录打开 MAGE Controller"
+            return
+        }
         if panelPreview {
             connected = true
             pid = 0x4022
@@ -1316,6 +1320,11 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard UpdateLaunchPolicy.permitsCurrentProcess() else {
+            fileLog("拒绝从更新暂存、回滚副本或非预期路径启动")
+            NSApp.terminate(nil)
+            return
+        }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = Self.icon(connected: false)
         item.button?.action = #selector(togglePanel)

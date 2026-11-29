@@ -104,51 +104,138 @@ final class AppUpdateTests: XCTestCase {
         }
     }
 
-    func testSuccessfulReplacementRetainsExactPreviousApp() throws {
+    private func installation() throws -> (installed: URL, staged: URL, backups: URL) {
         let root = try temporaryDirectory()
-        let installed = try app("MAGE Controller.app", content: "old", in: root)
-        let staged = try app(".staged.app", content: "new", in: root)
-        var launches = 0
-        let backup = try UpdateInstaller.replace(staged: staged, installed: installed) { url in
-            XCTAssertEqual(try self.content(url), "new")
-            launches += 1
-        }
-        XCTAssertEqual(try content(installed), "new")
-        XCTAssertEqual(try content(backup), "old")
-        XCTAssertEqual(launches, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        let installed = try app("MAGE Controller.app", content: "old", in: root.appendingPathComponent("Applications"))
+        let staged = try app("MAGE Controller.app", content: "new", in: root.appendingPathComponent("Downloads"))
+        return (installed, staged, root.appendingPathComponent("Support/UpdateBackups"))
     }
 
-    func testLaunchFailureRestoresOldAppAndReopensIt() throws {
-        let root = try temporaryDirectory()
-        let installed = try app("MAGE Controller.app", content: "old", in: root)
-        let staged = try app(".staged.app", content: "new", in: root)
+    private func archivedContent(_ archive: URL) throws -> String {
+        let output = try temporaryDirectory()
+        try UpdateInstaller.run("/usr/bin/ditto", ["-x", "-k", archive.path, output.path])
+        return try content(output.appendingPathComponent("MAGE Controller.app"))
+    }
+
+    private func assertOnlyCanonicalApp(_ installed: URL, file: StaticString = #filePath, line: UInt = #line) throws {
+        let entries = try FileManager.default.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path)
+        XCTAssertEqual(entries, ["MAGE Controller.app"], file: file, line: line)
+    }
+
+    func testSuccessfulReplacementArchivesOldAppOutsideApplications() throws {
+        let paths = try installation()
+        var launches = 0
+        let backup = try UpdateInstaller.replace(staged: paths.staged, installed: paths.installed,
+                                                backupDirectory: paths.backups) { url in
+            XCTAssertEqual(url, paths.installed.resolvingSymlinksInPath())
+            XCTAssertEqual(try self.content(url), "new")
+            let entries = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+            XCTAssertEqual(entries.filter { $0.hasSuffix(".app") }, ["MAGE Controller.app"])
+            launches += 1
+        }
+        XCTAssertEqual(backup.pathExtension, "zip")
+        XCTAssertEqual(backup.deletingLastPathComponent(), paths.backups.resolvingSymlinksInPath())
+        XCTAssertEqual(try archivedContent(backup), "old")
+        XCTAssertEqual(try content(paths.installed), "new")
+        XCTAssertEqual(try content(paths.staged), "new")
+        XCTAssertEqual(launches, 1)
+        try assertOnlyCanonicalApp(paths.installed)
+    }
+
+    func testLaunchFailureAtomicallyRestoresOriginalAppAndReopensIt() throws {
+        let paths = try installation()
+        let inode = try FileManager.default.attributesOfItem(atPath: paths.installed.path)[.systemFileNumber] as? NSNumber
         var opened: [String] = []
-        XCTAssertThrowsError(try UpdateInstaller.replace(staged: staged, installed: installed) { url in
+        XCTAssertThrowsError(try UpdateInstaller.replace(
+            staged: paths.staged, installed: paths.installed, backupDirectory: paths.backups
+        ) { url in
             opened.append(try self.content(url))
             if opened.count == 1 { throw AppUpdateError.processFailed("injected launch failure") }
         })
         XCTAssertEqual(opened, ["new", "old"])
-        XCTAssertEqual(try content(installed), "old")
-        XCTAssertEqual(try content(staged), "new")
+        XCTAssertEqual(try content(paths.installed), "old")
+        XCTAssertEqual(try content(paths.staged), "new")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: paths.installed.path)[.systemFileNumber] as? NSNumber, inode)
+        try assertOnlyCanonicalApp(paths.installed)
     }
 
-    func testMissingStageRestoresInstalledApp() throws {
-        let root = try temporaryDirectory()
-        let installed = try app("MAGE Controller.app", content: "old", in: root)
+    func testMissingStageNeverMovesInstalledApp() throws {
+        let paths = try installation()
+        try FileManager.default.removeItem(at: paths.staged)
+        var launched = false
         XCTAssertThrowsError(try UpdateInstaller.replace(
-            staged: root.appendingPathComponent("missing.app"), installed: installed, launch: { _ in }
+            staged: paths.staged, installed: paths.installed, backupDirectory: paths.backups,
+            launch: { _ in launched = true }
         ))
-        XCTAssertEqual(try content(installed), "old")
+        XCTAssertFalse(launched)
+        XCTAssertEqual(try content(paths.installed), "old")
+        try assertOnlyCanonicalApp(paths.installed)
     }
 
-    func testWrongInstallDirectoryDoesNotTouchOldApp() throws {
-        let root = try temporaryDirectory()
-        let installed = try app("MAGE Controller.app", content: "old", in: root)
-        let staged = try app(".staged.app", content: "new", in: try temporaryDirectory())
-        XCTAssertThrowsError(try UpdateInstaller.replace(staged: staged, installed: installed, launch: { _ in }))
-        XCTAssertEqual(try content(installed), "old")
-        XCTAssertEqual(try content(staged), "new")
+    func testRandomAppNamesAreRejectedBeforeReplacement() throws {
+        let paths = try installation()
+        let random = paths.staged.deletingLastPathComponent().appendingPathComponent(".MAGE-update-test.app")
+        try FileManager.default.moveItem(at: paths.staged, to: random)
+        XCTAssertThrowsError(try UpdateInstaller.replace(
+            staged: random, installed: paths.installed, backupDirectory: paths.backups, launch: { _ in }
+        ))
+        XCTAssertEqual(try content(paths.installed), "old")
+        try assertOnlyCanonicalApp(paths.installed)
+    }
+
+    func testBackupFailureLeavesOldAppAndNoTransactionDebris() throws {
+        let paths = try installation()
+        let invalidRoot = paths.backups.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: invalidRoot, withIntermediateDirectories: true)
+        let blocked = invalidRoot.appendingPathComponent("not-a-directory")
+        try Data("blocked".utf8).write(to: blocked)
+        XCTAssertThrowsError(try UpdateInstaller.replace(
+            staged: paths.staged, installed: paths.installed, backupDirectory: blocked, launch: { _ in }
+        ))
+        XCTAssertEqual(try content(paths.installed), "old")
+        try assertOnlyCanonicalApp(paths.installed)
+    }
+
+    func testBackupCannotBePlacedInsideInstalledApp() throws {
+        let paths = try installation()
+        XCTAssertThrowsError(try UpdateInstaller.replace(
+            staged: paths.staged, installed: paths.installed,
+            backupDirectory: paths.installed.appendingPathComponent("backup"), launch: { _ in }
+        ))
+        XCTAssertEqual(try content(paths.installed), "old")
+        try assertOnlyCanonicalApp(paths.installed)
+    }
+
+    func testConcurrentInstallIsRejectedWithoutChangingActiveTransaction() throws {
+        let paths = try installation()
+        _ = try UpdateInstaller.replace(staged: paths.staged, installed: paths.installed,
+                                         backupDirectory: paths.backups) { _ in
+            XCTAssertThrowsError(try UpdateInstaller.replace(
+                staged: paths.staged, installed: paths.installed,
+                backupDirectory: paths.backups, launch: { _ in XCTFail("Second launch must not run") }
+            ))
+            XCTAssertEqual(try self.content(paths.installed), "new")
+        }
+        XCTAssertEqual(try content(paths.installed), "new")
+        try assertOnlyCanonicalApp(paths.installed)
+    }
+
+    func testStartupRejectsStagingBackupAndUnexpectedLocations() {
+        let official = URL(fileURLWithPath: "/Applications/MAGE Controller.app")
+        XCTAssertTrue(UpdateLaunchPolicy.permits(official, expectedInstallation: official))
+        for path in [
+            "/Applications/.MAGE-update-UUID.app",
+            "/Applications/.MAGE-backup-UUID.app",
+            "/Applications/.mage-install-UUID/payload",
+            "/private/var/tmp/mage-update-UUID/MAGE Controller.app",
+            "/Users/example/Library/Application Support/MAGE Controller/UpdateBackups/MAGE Controller.app"
+        ] {
+            XCTAssertFalse(UpdateLaunchPolicy.permits(URL(fileURLWithPath: path)), path)
+        }
+        XCTAssertFalse(UpdateLaunchPolicy.permits(
+            URL(fileURLWithPath: "/Volumes/Other/MAGE Controller.app"), expectedInstallation: official
+        ))
+        XCTAssertTrue(UpdateLaunchPolicy.permits(URL(fileURLWithPath: "/Applications/Other/MAGE Controller.app")))
     }
 
     func testClientUsesOfficialEndpointAndReadsReleaseNotes() async throws {

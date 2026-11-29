@@ -13,8 +13,24 @@ let installed = URL(fileURLWithPath: arguments[3])
 let work = URL(fileURLWithPath: arguments[0]).deletingLastPathComponent()
 let temporaryRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
 guard work.lastPathComponent.hasPrefix("mage-update-"),
-      work.resolvingSymlinksInPath().path.hasPrefix(temporaryRoot) else { exit(2) }
+      work.resolvingSymlinksInPath().path.hasPrefix(temporaryRoot),
+      staged.resolvingSymlinksInPath().path.hasPrefix(work.resolvingSymlinksInPath().path + "/"),
+      UpdateLaunchPolicy.permits(installed) else { exit(2) }
+let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("MAGE Controller")
+try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+func journal(_ text: String) {
+    let url = support.appendingPathComponent("last-update.log")
+    let data = Data("[\(ISO8601DateFormatter().string(from: Date()))] \(text)\n".utf8)
+    if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
+    } else { try? data.write(to: url, options: .atomic) }
+}
+journal("开始更新，目标=\(installed.path)，父进程=\(parentPID)")
 do {
+    try installed.path.write(to: work.appendingPathComponent("worker-ready"), atomically: true, encoding: .utf8)
     for _ in 0..<120 {
         if kill(parentPID, 0) != 0 { break }
         Thread.sleep(forTimeInterval: 0.25)
@@ -26,19 +42,36 @@ do {
         throw AppUpdateError.invalidRelease("待安装版本无效")
     }
     try UpdatePackage.validateBundle(staged, expectedVersion: version)
+    journal("父进程已退出，更新包已验证，version=\(version)")
     let confirmation = work.appendingPathComponent("launch-confirmed")
     var isFirstLaunch = true
-    let backup = try UpdateInstaller.replace(staged: staged, installed: installed) { app in
+    let backupRoot = UpdateInstaller.defaultBackupDirectory
+    let backup = try UpdateInstaller.replace(
+        staged: staged,
+        installed: installed,
+        backupDirectory: backupRoot
+    ) { app in
         let requiresConfirmation = isFirstLaunch
         isFirstLaunch = false
         let launchStarted = Date()
+        if requiresConfirmation { try UpdatePackage.validateBundle(app, expectedVersion: version) }
+        // Refresh only the canonical bundle. Never register or launch the staged payload.
+        try UpdateInstaller.run(
+            "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+            ["-f", app.path]
+        )
         var launchArguments = ["--stdout", "/dev/null", "--stderr", "/dev/null",
-                               "-n", app.path, "--args", "--open-window"]
+                               "-n", "-a", app.path, "--args", "--open-window",
+                               "--expected-installation", app.path]
+        journal("启动正式 App：\(app.path)，需要确认=\(requiresConfirmation)")
         if requiresConfirmation { launchArguments += ["--update-confirmation", confirmation.path] }
         try UpdateInstaller.run("/usr/bin/open", launchArguments)
         if requiresConfirmation {
             for _ in 0..<80 {
-                if FileManager.default.fileExists(atPath: confirmation.path) { return }
+                if FileManager.default.fileExists(atPath: confirmation.path) {
+                    journal("正式 App 已确认启动")
+                    return
+                }
                 Thread.sleep(forTimeInterval: 0.25)
             }
             for process in NSWorkspace.shared.runningApplications
@@ -54,12 +87,11 @@ do {
             throw AppUpdateError.processFailed("新版本未确认启动，已恢复更新前的 App")
         }
     }
-    let receipt = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("MAGE Controller")
-    try? FileManager.default.createDirectory(at: receipt, withIntermediateDirectories: true)
-    try? backup.path.write(to: receipt.appendingPathComponent("update-backup-path.txt"), atomically: true, encoding: .utf8)
+    try? backup.path.write(to: support.appendingPathComponent("update-backup-path.txt"), atomically: true, encoding: .utf8)
+    journal("更新完成，旧版本归档=\(backup.path)")
     try? FileManager.default.removeItem(at: work)
 } catch {
+    journal("更新失败：\(error.localizedDescription)")
     let alert = NSAlert()
     alert.messageText = "MAGE Controller 更新失败"
     alert.informativeText = "\(error.localizedDescription)\n请重新打开应用后重试。更新前的版本已保留。"

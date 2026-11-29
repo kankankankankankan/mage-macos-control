@@ -7,7 +7,7 @@ APP="$ROOT/dist/MAGE Controller.app"
 BUILD=.build/release
 HELPER="$APP/Contents/MacOS/mage-helper"
 UPDATER="$APP/Contents/MacOS/mage-updater"
-VERSION="${MAGE_VERSION:-0.1.4}"
+VERSION="${MAGE_VERSION:-0.1.5}"
 BUILD_NUMBER="${MAGE_BUILD_NUMBER:-1}"
 REVISION="${MAGE_SOURCE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 
@@ -34,6 +34,8 @@ cat > "$APP/Contents/Info.plist" << EOF
     <key>CFBundleIdentifier</key>
     <string>com.fiio.mage-controller</string>
     <key>CFBundleName</key>
+    <string>MAGE Controller</string>
+    <key>CFBundleDisplayName</key>
     <string>MAGE Controller</string>
     <key>CFBundleVersion</key>
     <string>$BUILD_NUMBER</string>

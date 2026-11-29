@@ -83,10 +83,21 @@ App 常驻菜单栏（右上角手柄图标），点击弹出快捷面板；主�
 应用切换“按键拦截”时只读取当前权限，不会反复自动打开系统设置；状态提示会说明缺少的权限。
 更新来源信任 GitHub 仓库与 HTTPS，SHA-256 用于检查包完整性，不代表 Apple 公证。
 
-每次安装保留隐藏的 `.MAGE-backup-<标识>.app`。最新备份的完整路径记录在
-`~/Library/Application Support/MAGE Controller/update-backup-path.txt`。
-需要手动恢复时先退出应用，在 Finder 中按 Command+Shift+G 打开该路径，
-将备份拷贝到所需目录后启动。确认新版稳定后可手动移除旧备份。
+每次安装将更新前的 App 归档为 ZIP，保留在
+`~/Library/Application Support/MAGE Controller/UpdateBackups/`。
+`/Applications` 只保留正式的 `MAGE Controller.app`；事务中的替换数据没有 `.app` 后缀，成功或回滚后清理。
+下载包临时保存在系统临时更新目录，名称固定为 `MAGE Controller.app`，不允许直接从暂存目录启动。
+最新备份 ZIP 的完整路径记录在 `~/Library/Application Support/MAGE Controller/update-backup-path.txt`。
+需要手动恢复时，先退出应用，解压该 ZIP，将其中的 `MAGE Controller.app` 放回原安装目录后启动。
+确认新版稳定后可手动移除旧归档。
+
+更新器使用下载包内已验证的新组件，确认组件启动后主 App 才退出。
+替换采用同卷原子交换，新 App 只能从指定的正式路径启动；启动失败时原子恢复旧 App。
+更新过程写入 `~/Library/Application Support/MAGE Controller/last-update.log`。
+0.1.3 和 0.1.4 的旧更新器需要先通过一次手动安装迁移到 0.1.5，后续版本使用新的更新链路。
+历史权限列表若仍显示 `.MAGE-update-...`，它是旧更新器残留条目，不应继续用它授权；
+确认应用已更新后，只保留正式路径 `MAGE Controller.app` 对应的授权。
+本程序不自动重置 TCC 或修改其他应用的系统权限。
 本机预览不会联网或安装更新。开发构建缺少正式版本号时禁止安装。
 
 ### 已勾选权限仍显示未生效
