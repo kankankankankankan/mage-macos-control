@@ -31,7 +31,7 @@ final class ControllerVM: ObservableObject {
         // MacBook 自带音量键（用户 2026-11-15 反馈的 bug）。
         didSet {
             keyTap.suppressAllMediaKeys = deviceTransitioning
-            if !connected { audioReady = false }
+            if !connected { clearDeviceReadbackState() }
         }
     }
     @Published private(set) var audioReady = false
@@ -83,9 +83,23 @@ final class ControllerVM: ObservableObject {
             && !diagnosticReadOnly && settings.pending == nil
     }
 
-    var displayedLED: Bool { settings.target(for: .indicator) ?? ledOn }
-    var displayedMic: Bool { settings.target(for: .microphone) ?? micOn }
-    var displayedGameMode: Bool { settings.target(for: .gameMode) ?? gameMode }
+    /// HID can reappear before CoreAudio. Device values are only displayable after both are ready.
+    var deviceStateAvailable: Bool { connected && audioReady && !deviceTransitioning }
+
+    var displayedLED: Bool {
+        guard deviceStateAvailable else { return false }
+        return settings.target(for: .indicator) ?? ledOn
+    }
+
+    var displayedMic: Bool {
+        guard deviceStateAvailable else { return false }
+        return settings.target(for: .microphone) ?? micOn
+    }
+
+    var displayedGameMode: Bool {
+        guard deviceStateAvailable else { return false }
+        return settings.target(for: .gameMode) ?? gameMode
+    }
 
     var helperControlEnabled: Bool {
         !deviceTransitioning && !helperTransitioning
@@ -103,6 +117,17 @@ final class ControllerVM: ObservableObject {
         .appendingPathComponent("Library/Logs/MAGE Controller/mage-helper.log")
     private var configStore: KeyConfigStore {
         KeyConfigStore(url: Self.configURL)
+    }
+
+    private func clearDeviceReadbackState() {
+        audioReady = false
+        pid = 0
+        ledOn = false
+        micOn = false
+        surround71 = false
+        gameMode = false
+        sampleRate = 0
+        availableRates = []
     }
 
     init() {
@@ -153,9 +178,9 @@ final class ControllerVM: ObservableObject {
                     self.settingMessage = "设备已断开，设置未确认"
                 }
                 self.settings.invalidate()
+                self.clearDeviceReadbackState()
                 if self.connected {
                     self.connected = false
-                    self.pid = 0
                     self.statusMessage = "未连接（等待设备）"
                     fileLog("设备移除（系统通知）")
                 }
@@ -361,10 +386,17 @@ final class ControllerVM: ObservableObject {
                 self.audioReady = audio != nil
                 self.pollFailures = 0
                 self.pid = self.channel.connectedPID
-                self.ledOn = led == 1
-                self.micOn = mic == 1
-                self.surround71 = s71 == 1
-                if let game { self.gameMode = game }
+                if audio != nil {
+                    self.ledOn = led == 1
+                    self.micOn = mic == 1
+                    self.surround71 = s71 == 1
+                    if let game { self.gameMode = game }
+                } else {
+                    self.ledOn = false
+                    self.micOn = false
+                    self.surround71 = false
+                    self.gameMode = false
+                }
                 self.transitionErrorMessage = nil
                 self.statusMessage = self.audioReady
                     ? String(format: "已连接 PID=0x%04X", self.pid)
@@ -373,6 +405,7 @@ final class ControllerVM: ObservableObject {
                 if !wasConnected { fileLog("设备上线") }
                 self.sampleRate = audio?.sampleRate ?? 0
                 self.availableRates = audio?.availableRates ?? []
+                if audio == nil { self.sampleRate = 0; self.availableRates = [] }
                 self.poll()
             }
         } catch {
@@ -385,8 +418,8 @@ final class ControllerVM: ObservableObject {
                     self.poll()
                     return
                 }
+                self.settings.invalidate()
                 self.connected = false
-                self.pid = 0
                 self.statusMessage = self.transitionErrorMessage ?? error.localizedDescription
                 fileLog("设备离线: \(error.localizedDescription)")
                 self.channel.close()
@@ -524,8 +557,8 @@ final class ControllerVM: ObservableObject {
         deviceTransitioning = false
         deviceTransitionID = nil
         transitionInterlock.finish(.deviceRestart)
+        settings.invalidate()
         connected = false
-        pid = 0
         transitionErrorMessage = message
         statusMessage = message
         fileLog(message)

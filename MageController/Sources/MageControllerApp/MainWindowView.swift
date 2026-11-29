@@ -287,18 +287,18 @@ struct MainWindowView: View {
             // 灯位图例（颜色与线稿灯一致：跟随采样率）
             let lampTint = lampColor(rate: vm.sampleRate)
             HStack(spacing: 14) {
-                legendDot(on: vm.ledOn && !vm.gameMode, "音乐", color: lampTint)
-                legendDot(on: vm.ledOn && vm.gameMode, "游戏", color: lampTint)
-                legendDot(on: vm.ledOn && vm.surround71, "7.1", color: lampTint)
-                legendDot(on: vm.ledOn && vm.micOn, "麦克风", color: Color(hex: 0x4FC3F7))
+                legendDot(on: vm.deviceStateAvailable && vm.ledOn && !vm.gameMode, "音乐", color: lampTint)
+                legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.gameMode, "游戏", color: lampTint)
+                legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.surround71, "7.1", color: lampTint)
+                legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.micOn, "麦克风", color: Color(hex: 0x4FC3F7))
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 8)
 
             // 音效模式胶囊（可点击切换 HiFi ↔ 游戏）
             HStack(spacing: 12) {
-                modePillButton("HiFi 音乐", active: !vm.gameMode) { vm.toggleGameMode() }
-                modePillButton("游戏模式", active: vm.gameMode) { vm.toggleGameMode() }
+                modePillButton("HiFi 音乐", active: vm.deviceStateAvailable && !vm.gameMode) { vm.toggleGameMode() }
+                modePillButton("游戏模式", active: vm.deviceStateAvailable && vm.gameMode) { vm.toggleGameMode() }
             }
             .padding(.top, 14)
 
@@ -340,7 +340,7 @@ struct MainWindowView: View {
                 .padding(.top, 8)
 
             DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
-                            isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                            isOn: vm.deviceStateAvailable && vm.displayedLED, enabled: vm.deviceControlsEnabled,
                             pending: vm.settings.pending?.setting == .indicator) { vm.toggleLED() }
             .frame(height: 44)
 
@@ -357,9 +357,6 @@ struct MainWindowView: View {
     private var deviceControlMessage: String {
         if let message = vm.settingMessage { return message }
         if vm.deviceTransitioning { return vm.statusMessage }
-        if vm.statusMessage.hasPrefix("命令失败") || vm.statusMessage.hasPrefix("7.1") {
-            return vm.statusMessage
-        }
         return ""
     }
 
@@ -411,7 +408,7 @@ struct MainWindowView: View {
             modePill(title, active: active)
         }
         .buttonStyle(.plain)
-        .disabled(vm.deviceTransitioning)
+        .disabled(!vm.deviceControlsEnabled)
         .help("点击切换音效模式")
     }
 
