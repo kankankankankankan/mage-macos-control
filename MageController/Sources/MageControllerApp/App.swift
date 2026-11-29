@@ -29,8 +29,12 @@ final class ControllerVM: ObservableObject {
         // 只在模式/7.1 切换过渡期全抑制（设备重枚举时设备键洪水是唯一来源）。
         // 设备离线时绝不抑制——设备已拔出，没有设备键可拦，全抑制只会误吞
         // MacBook 自带音量键（用户 2026-11-15 反馈的 bug）。
-        didSet { keyTap.suppressAllMediaKeys = deviceTransitioning }
+        didSet {
+            keyTap.suppressAllMediaKeys = deviceTransitioning
+            if !connected { audioReady = false }
+        }
     }
+    @Published private(set) var audioReady = false
     @Published var pid: Int = 0
     @Published var ledOn = false
     @Published var micOn = false
@@ -75,7 +79,7 @@ final class ControllerVM: ObservableObject {
 
     // v2 免拦截：厂商通道全程在线，按键监听期间设备控制照常可用
     var deviceControlsEnabled: Bool {
-        connected && !deviceTransitioning && !helperTransitioning
+        connected && audioReady && !deviceTransitioning && !helperTransitioning
             && !diagnosticReadOnly && settings.pending == nil
     }
 
@@ -108,6 +112,7 @@ final class ControllerVM: ObservableObject {
         }
         if panelPreview {
             connected = true
+            audioReady = true
             pid = 0x4022
             ledOn = true
             micOn = true
@@ -325,7 +330,7 @@ final class ControllerVM: ObservableObject {
         // 因此指示灯关（寄存器=0）期间完全静默、不排任何轮询；拔线/重插检测
         // 靠 VendorChannel 的 IOHIDDevice 移除通知（零流量）。用户主动打开界面
         // （force）时才允许一次查询爆发（与官方面板切页行为一致，代价一次闪灯）。
-        if !ledOn && connected && !force { return }
+        if !ledOn && connected && audioReady && !force { return }
         let revision = settings.revision
         let work = DispatchWorkItem { [weak self] in self?.pollOnce(revision: revision) }
         pollWork = work
@@ -348,12 +353,12 @@ final class ControllerVM: ObservableObject {
             // 音效模式：读 EQ 预设（240=HiFi/BYPASS；≥256=游戏），回包解析失败不阻断轮询
             let peq = (try? channel.send(cmd: .peqPre)) ?? []
             let game = MageProtocol.peqPresetValue(peq).map { MageProtocol.isGamePreset($0) }
-            let output = AudioControl.outputDevice()
-            let rate = output.flatMap { AudioControl.currentSampleRate(device: $0) }
+            let audio = AudioControl.recoverySnapshot(from: AudioControl.mageDevices())
             Task { @MainActor in
                 guard !self.deviceTransitioning, self.settings.revision == revision else { return }
                 let wasConnected = self.connected
                 self.connected = true
+                self.audioReady = audio != nil
                 self.pollFailures = 0
                 self.pid = self.channel.connectedPID
                 self.ledOn = led == 1
@@ -361,13 +366,13 @@ final class ControllerVM: ObservableObject {
                 self.surround71 = s71 == 1
                 if let game { self.gameMode = game }
                 self.transitionErrorMessage = nil
-                self.statusMessage = String(format: "已连接 PID=0x%04X", self.pid)
+                self.statusMessage = self.audioReady
+                    ? String(format: "已连接 PID=0x%04X", self.pid)
+                    : "HID 已连接，等待 USB 音频输入和输出就绪"
                 fileLog("\(self.statusMessage) LED=\(led) MIC=\(mic) 7.1=\(s71)")
                 if !wasConnected { fileLog("设备上线") }
-                if let output {
-                    if let rate { self.sampleRate = rate }
-                    self.availableRates = output.sampleRates
-                }
+                self.sampleRate = audio?.sampleRate ?? 0
+                self.availableRates = audio?.availableRates ?? []
                 self.poll()
             }
         } catch {
@@ -445,7 +450,10 @@ final class ControllerVM: ObservableObject {
                         )
                         fileLog("7.1 命令已写入 target=\(target ? 1 : 0)，旧通道已原子关闭")
                     },
-                    open: { try channel.open() },
+                    open: {
+                        if channel.isConnected { return true }
+                        return try channel.open()
+                    },
                     read: { command, timeout in
                         try channel.send(cmd: command, timeout: timeout).first
                     },
@@ -496,11 +504,9 @@ final class ControllerVM: ObservableObject {
         ledOn = snapshot.ledOn
         micOn = snapshot.micOn
         surround71 = snapshot.surround71
-        // 音频接口可能尚未重枚举（宽限收尾），保留旧采样率，轮询稍后刷新
-        if snapshot.sampleRate > 0 {
-            sampleRate = snapshot.sampleRate
-            availableRates = snapshot.availableRates
-        }
+        audioReady = true
+        sampleRate = snapshot.sampleRate
+        availableRates = snapshot.availableRates
         statusMessage = String(format: "已连接 PID=0x%04X", snapshot.pid)
         fileLog(String(
             format: "7.1 切换完成 target=%d PID=0x%04X elapsed=%.2fs LED=%d MIC=%d",
@@ -1028,7 +1034,7 @@ struct MenuContent: View {
                     .frame(width: 8, height: 8)
                 Text(vm.deviceTransitioning
                     ? "重启中"
-                    : (vm.connected ? formatRate(vm.sampleRate) : "未连接"))
+                    : (vm.connected ? (vm.audioReady ? formatRate(vm.sampleRate) : "音频恢复中") : "未连接"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     // 防截断：优先级高于 Spacer，宽度不足时压缩标题而非裁掉数值

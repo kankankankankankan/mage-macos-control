@@ -244,12 +244,13 @@ struct MainWindowView: View {
     private var statusTitle: String {
         if vm.panelPreview { return "MAGE 雪漫天 · 本机预览" }
         if vm.deviceTransitioning { return "MAGE 雪漫天 · 设备重启重连中" }
-        if !vm.connected { return vm.statusMessage }
+        if !vm.connected || !vm.audioReady { return vm.statusMessage }
         return vm.diagnosticReadOnly ? "MAGE 雪漫天 · 已连接 · 只读诊断" : "MAGE 雪漫天 · 已连接"
     }
 
     private var statusDetail: String {
         if vm.deviceTransitioning { return "请稍候" }
+        if vm.connected && !vm.audioReady { return "设备控制暂不可用" }
         return vm.connected
             ? "\(formatRate(vm.sampleRate)) · \(vm.gameMode ? "游戏模式" : "HiFi 模式")\(vm.surround71 ? " · 7.1" : "")"
             : "—"
@@ -257,6 +258,7 @@ struct MainWindowView: View {
 
     private var statusColor: Color {
         if vm.deviceTransitioning { return .orange }
+        if vm.connected && !vm.audioReady { return .orange }
         if vm.connected { return Color(hex: 0x34C759) }
         if vm.helperRunning { return .orange }
         return Color.primary.opacity(0.25)

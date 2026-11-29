@@ -663,6 +663,65 @@ final class MageKitTests: XCTestCase {
         XCTAssertEqual(closeCount, 1)
     }
 
+    func testRestartWaitsForDelayedAudioWithoutClosingHIDOrWritingAgain() {
+        var clock: TimeInterval = 0
+        var writes = 0
+        var closes = 0
+        let result = DeviceRestartCoordinator(now: { clock }, sleep: { clock += $0 }).run(
+            targetState: true, startedAt: 0, timeout: 20, retryDelay: 0.35,
+            io: DeviceRestartIO(
+                sendRestart: { _ in writes += 1 }, open: { true },
+                read: { _, _ in 1 }, connectedPID: { 0x4026 },
+                audioSnapshot: {
+                    clock >= 17 ? MageAudioRecoverySnapshot(sampleRate: 48_000, availableRates: [48_000]) : nil
+                }, close: { closes += 1 }
+            )
+        )
+        guard case .success(let snapshot, let elapsed) = result else {
+            return XCTFail("Delayed audio must recover: \(result)")
+        }
+        XCTAssertGreaterThanOrEqual(elapsed, 17)
+        XCTAssertEqual(snapshot.sampleRate, 48_000)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(closes, 0)
+    }
+
+    func testRestartCannotSucceedWithOnlyHIDAndNoAudio() {
+        var clock: TimeInterval = 0
+        var writes = 0
+        let result = DeviceRestartCoordinator(now: { clock }, sleep: { clock += $0 }).run(
+            targetState: true, startedAt: 0, timeout: 20, retryDelay: 0.35,
+            io: DeviceRestartIO(
+                sendRestart: { _ in writes += 1 }, open: { true },
+                read: { _, _ in 1 }, connectedPID: { 0x4026 },
+                audioSnapshot: { nil }, close: {}
+            )
+        )
+        guard case .recoveryFailure(let detail) = result else {
+            return XCTFail("Missing audio must keep controls unavailable")
+        }
+        XCTAssertTrue(detail.contains("音频"))
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testRestartRejectsAudioSnapshotReturnedAfterDeadline() {
+        var clock: TimeInterval = 0
+        let result = DeviceRestartCoordinator(now: { clock }, sleep: { clock += $0 }).run(
+            targetState: true, startedAt: 0, timeout: 20, retryDelay: 0.35,
+            io: DeviceRestartIO(
+                sendRestart: { _ in }, open: { true },
+                read: { _, _ in 1 }, connectedPID: { 0x4026 },
+                audioSnapshot: {
+                    clock = 21
+                    return MageAudioRecoverySnapshot(sampleRate: 48_000, availableRates: [48_000])
+                }, close: {}
+            )
+        )
+        guard case .recoveryFailure = result else {
+            return XCTFail("A blocking audio call must not publish late success")
+        }
+    }
+
     private func audioDevice(
         id: UInt32,
         name: String = VendorChannel.productName,
