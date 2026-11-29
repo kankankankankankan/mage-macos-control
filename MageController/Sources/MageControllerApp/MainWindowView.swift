@@ -273,10 +273,10 @@ struct MainWindowView: View {
                 .frame(height: 16)
 
             DeviceLineArt(
-                musicOn: vm.ledOn && !vm.gameMode,
-                gameOn: vm.ledOn && vm.gameMode,
-                s71On: vm.ledOn && vm.surround71,
-                micOn: vm.ledOn && vm.micOn,
+                musicOn: vm.deviceStateAvailable && vm.ledOn && !vm.gameMode,
+                gameOn: vm.deviceStateAvailable && vm.ledOn && vm.gameMode,
+                s71On: vm.deviceStateAvailable && vm.ledOn && vm.surround71,
+                micOn: vm.deviceStateAvailable && vm.ledOn && vm.micOn,
                 rate: vm.sampleRate,
                 highlightedKey: hoveredRow
             )
