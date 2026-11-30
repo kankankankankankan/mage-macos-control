@@ -1,6 +1,7 @@
-// 已确认状态、等待中的目标与操作门禁。
-// 带灯光过渡、开关位移与等待反馈的开关行。
-// 菜单面板与主窗口共用，只派发点击。
+// [INPUT]: Confirmed state availability, pending target, and operation permission.
+// [OUTPUT]: A switch row; unavailable values show a dash instead of a false off state.
+// [POS]: Shared by the menu panel and main window; dispatches actions only.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
 struct DeviceSwitchRow: View {
@@ -8,6 +9,7 @@ struct DeviceSwitchRow: View {
     let icon: String
     let isOn: Bool
     let enabled: Bool
+    var stateKnown = true
     var pending = false
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,8 +21,8 @@ struct DeviceSwitchRow: View {
                     .symbolRenderingMode(.hierarchical)
                     .font(.system(size: 12))
                     .frame(width: 16)
-                    .foregroundStyle(isOn ? iconColor : .secondary)
-                    .shadow(color: isOn ? iconColor.opacity(0.45) : .clear, radius: 5)
+                    .foregroundStyle(stateKnown && isOn ? iconColor : .secondary)
+                    .shadow(color: stateKnown && isOn ? iconColor.opacity(0.45) : .clear, radius: 5)
                     .scaleEffect(isOn && !reduceMotion ? 1.07 : 1)
                     .animation(.easeOut(duration: 0.22), value: isOn)
                 Text(title)
@@ -31,13 +33,20 @@ struct DeviceSwitchRow: View {
                 }
                     .frame(width: 14, height: 14)
                     .accessibilityHidden(true)
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(isOn ? Color(hex: 0x34C759) : Color.primary.opacity(0.15))
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 13, height: 13)
-                        .offset(x: isOn ? 15 : 2)
+                Group {
+                    if stateKnown || pending {
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(isOn ? Color(hex: 0x34C759) : Color.primary.opacity(0.15))
+                            Circle()
+                                .fill(.white)
+                                .frame(width: 13, height: 13)
+                                .offset(x: isOn ? 15 : 2)
+                        }
+                    } else {
+                        Text("—")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .frame(width: 30, height: 17)
                 .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: isOn)
@@ -53,9 +62,9 @@ struct DeviceSwitchRow: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(!enabled || pending)
+        .disabled(!enabled || !stateKnown || pending)
         .accessibilityLabel(title)
-        .accessibilityValue(pending ? "正在\(isOn ? "开启" : "关闭")" : (isOn ? "开" : "关"))
+        .accessibilityValue(pending ? "正在\(isOn ? "开启" : "关闭")" : (stateKnown ? (isOn ? "开" : "关") : "状态未确认"))
     }
 
     private var iconColor: Color {

@@ -1,5 +1,7 @@
-// Confirmed lamp states and the mapping row's visual key identity.
-// Renders device lamps and a separate hover overlay without changing device state.
+// [INPUT]: Confirmed lamp flags, sample rate, and the mapping row's visual key identity.
+// [OUTPUT]: Device lamps with neutral unlit dots and a separate hover overlay.
+// [POS]: Pure device illustration; never changes or infers device state.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
 // MARK: - 设备线稿（严格按设计稿 550×300 坐标系，55×30mm 实机比例）
@@ -150,7 +152,7 @@ private struct IndicatorLamp: View {
                                      center: .center, startRadius: 0, endRadius: diameter * 1.5))
                 .opacity(on ? 1 : 0)
             Circle()
-                .fill(tint.opacity(on ? 1 : 0.2))
+                .fill(on ? tint : Color.primary.opacity(0.15))
                 .frame(width: diameter, height: diameter)
         }
         .frame(width: diameter * 3, height: diameter * 3)

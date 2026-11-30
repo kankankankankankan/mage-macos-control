@@ -25,5 +25,9 @@ let package = Package(
             name: "MageKitTests",
             dependencies: ["MageKit"]
         ),
+        .testTarget(
+            name: "ControllerAppTests",
+            dependencies: ["MageControllerApp", "MageKit"]
+        ),
     ]
 )

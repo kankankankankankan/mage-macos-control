@@ -7,7 +7,7 @@ APP="$ROOT/dist/MAGE Controller.app"
 BUILD=.build/release
 HELPER="$APP/Contents/MacOS/mage-helper"
 UPDATER="$APP/Contents/MacOS/mage-updater"
-VERSION="${MAGE_VERSION:-0.1.7}"
+VERSION="${MAGE_VERSION:-0.1.9}"
 BUILD_NUMBER="${MAGE_BUILD_NUMBER:-1}"
 REVISION="${MAGE_SOURCE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 

@@ -1,6 +1,7 @@
-// ControllerVM 的连接、音频与按键配置状态。
-// 主窗口、状态反馈、按键行与设备线稿的悬停联动。底部提供更新入口。
-// 只读诊断明确标注，写操作遵循模型门禁。
+// [INPUT]: ControllerVM confirmed device state and local key configuration.
+// [OUTPUT]: Main window, shared key hover, and explicit unknown device states.
+// [POS]: UI projection; device operations remain gated by the model.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import MageKit
 
@@ -229,6 +230,8 @@ struct MainWindowView: View {
                 .frame(width: 10, height: 10)
             Text(statusTitle)
                 .font(.system(size: 13))
+                .lineLimit(2)
+                .help(vm.statusMessage)
             Spacer()
             Text(statusDetail)
                 .font(.system(size: 12))
@@ -242,9 +245,9 @@ struct MainWindowView: View {
     }
 
     private var statusTitle: String {
-        if vm.panelPreview { return "MAGE 雪漫天 · 本机预览" }
         if vm.deviceTransitioning { return "MAGE 雪漫天 · 设备重启重连中" }
         if !vm.connected || !vm.audioReady { return vm.statusMessage }
+        if vm.panelPreview { return "MAGE 雪漫天 · 本机预览" }
         return vm.diagnosticReadOnly ? "MAGE 雪漫天 · 已连接 · 只读诊断" : "MAGE 雪漫天 · 已连接"
     }
 
@@ -252,15 +255,14 @@ struct MainWindowView: View {
         if vm.deviceTransitioning { return "请稍候" }
         if vm.connected && !vm.audioReady { return "设备控制暂不可用" }
         return vm.connected
-            ? "\(formatRate(vm.sampleRate)) · \(vm.gameMode ? "游戏模式" : "HiFi 模式")\(vm.surround71 ? " · 7.1" : "")"
+            ? "\(formatRate(vm.sampleRate)) · \(vm.modeTitle)\(vm.surround71 ? " · 7.1" : "")"
             : "—"
     }
 
     private var statusColor: Color {
-        if vm.deviceTransitioning { return .orange }
+        if vm.connectionNeedsAttention { return .orange }
         if vm.connected && !vm.audioReady { return .orange }
         if vm.connected { return Color(hex: 0x34C759) }
-        if vm.helperRunning { return .orange }
         return Color.primary.opacity(0.25)
     }
 
@@ -273,8 +275,8 @@ struct MainWindowView: View {
                 .frame(height: 16)
 
             DeviceLineArt(
-                musicOn: vm.deviceStateAvailable && vm.ledOn && !vm.gameMode,
-                gameOn: vm.deviceStateAvailable && vm.ledOn && vm.gameMode,
+                musicOn: vm.modeStateAvailable && vm.ledOn && !vm.gameMode,
+                gameOn: vm.modeStateAvailable && vm.ledOn && vm.gameMode,
                 s71On: vm.deviceStateAvailable && vm.ledOn && vm.surround71,
                 micOn: vm.deviceStateAvailable && vm.ledOn && vm.micOn,
                 rate: vm.sampleRate,
@@ -287,8 +289,8 @@ struct MainWindowView: View {
             // 灯位图例（颜色与线稿灯一致：跟随采样率）
             let lampTint = lampColor(rate: vm.sampleRate)
             HStack(spacing: 14) {
-                legendDot(on: vm.deviceStateAvailable && vm.ledOn && !vm.gameMode, "音乐", color: lampTint)
-                legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.gameMode, "游戏", color: lampTint)
+                legendDot(on: vm.modeStateAvailable && vm.ledOn && !vm.gameMode, "音乐", color: lampTint)
+                legendDot(on: vm.modeStateAvailable && vm.ledOn && vm.gameMode, "游戏", color: lampTint)
                 legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.surround71, "7.1", color: lampTint)
                 legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.micOn, "麦克风", color: Color(hex: 0x4FC3F7))
             }
@@ -297,8 +299,8 @@ struct MainWindowView: View {
 
             // 音效模式胶囊（可点击切换 HiFi ↔ 游戏）
             HStack(spacing: 12) {
-                modePillButton("HiFi 音乐", active: vm.deviceStateAvailable && !vm.gameMode) { vm.toggleGameMode() }
-                modePillButton("游戏模式", active: vm.deviceStateAvailable && vm.gameMode) { vm.toggleGameMode() }
+                modePillButton("HiFi 音乐", active: vm.modeStateAvailable && !vm.gameMode) { vm.setGameMode(false) }
+                modePillButton("游戏模式", active: vm.modeStateAvailable && vm.gameMode) { vm.setGameMode(true) }
             }
             .padding(.top, 14)
 
@@ -340,7 +342,8 @@ struct MainWindowView: View {
                 .padding(.top, 8)
 
             DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
-                            isOn: vm.deviceStateAvailable && vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                            isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                            stateKnown: vm.deviceStateAvailable,
                             pending: vm.settings.pending?.setting == .indicator) { vm.toggleLED() }
             .frame(height: 44)
 

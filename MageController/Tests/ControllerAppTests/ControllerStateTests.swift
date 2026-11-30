@@ -1,0 +1,175 @@
+// [INPUT]: ControllerVM preview initializer and injected HID/audio poll snapshots.
+// [OUTPUT]: Regression coverage for disconnect, recovery, and stale UI publications.
+// [POS]: Tests the app coordinator without opening HID or loading user configuration.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+import XCTest
+import MageKit
+@testable import MageControllerApp
+
+@MainActor
+final class ControllerStateTests: XCTestCase {
+    private let audio = MageAudioRecoverySnapshot(sampleRate: 48_000, availableRates: [48_000])
+
+    private func connect(_ vm: ControllerVM, game: Bool? = true) {
+        XCTAssertTrue(vm.applyDevicePoll(led: 1, mic: 1, surround: 1, game: game,
+                                        audio: audio, pid: 0x4026, revision: vm.settings.revision))
+    }
+
+    func testDisconnectClearsEveryDeviceValue() async {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        vm.disconnectDevice(message: "设备失联")
+        XCTAssertFalse(vm.connected)
+        XCTAssertFalse(vm.audioReady)
+        XCTAssertFalse(vm.deviceStateAvailable)
+        XCTAssertFalse(vm.deviceControlsEnabled)
+        XCTAssertEqual(vm.pid, 0)
+        XCTAssertFalse(vm.ledOn)
+        XCTAssertFalse(vm.micOn)
+        XCTAssertFalse(vm.surround71)
+        XCTAssertFalse(vm.gameMode)
+        XCTAssertFalse(vm.gameModeKnown)
+        XCTAssertEqual(vm.sampleRate, 0)
+        XCTAssertTrue(vm.availableRates.isEmpty)
+    }
+
+    func testOldPollCannotRestoreDisconnectedDevice() async {
+        let vm = ControllerVM(panelPreview: true)
+        let oldRevision = vm.settings.revision
+        vm.disconnectDevice(message: "设备失联")
+        XCTAssertFalse(vm.applyDevicePoll(led: 1, mic: 1, surround: 1, game: true,
+                                         audio: audio, pid: 0x4026, revision: oldRevision))
+        XCTAssertFalse(vm.connected)
+        XCTAssertEqual(vm.statusMessage, "设备失联")
+    }
+
+    func testHIDWithoutAudioDoesNotPublishOldLampsOrEnableControls() async {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        XCTAssertTrue(vm.applyDevicePoll(led: 1, mic: 1, surround: 1, game: true,
+                                        audio: nil, pid: 0x4026, revision: vm.settings.revision))
+        XCTAssertTrue(vm.connected)
+        XCTAssertTrue(vm.connectionNeedsAttention)
+        XCTAssertFalse(vm.deviceStateAvailable)
+        XCTAssertFalse(vm.deviceControlsEnabled)
+        XCTAssertFalse(vm.displayedLED)
+        XCTAssertFalse(vm.displayedMic)
+        XCTAssertFalse(vm.displayedGameMode)
+        XCTAssertFalse(vm.surround71)
+        XCTAssertEqual(vm.sampleRate, 0)
+        XCTAssertTrue(vm.availableRates.isEmpty)
+        connect(vm)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+        XCTAssertFalse(vm.connectionNeedsAttention)
+        XCTAssertTrue(vm.displayedLED)
+        XCTAssertTrue(vm.displayedMic)
+        XCTAssertTrue(vm.gameMode)
+        XCTAssertEqual(vm.sampleRate, 48_000)
+    }
+
+    func testMissingModeReadbackDoesNotPretendHiFiOrKeepOldGameMode() async {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        connect(vm, game: nil)
+        XCTAssertFalse(vm.gameModeKnown)
+        XCTAssertFalse(vm.modeStateAvailable)
+        XCTAssertFalse(vm.gameMode)
+        XCTAssertEqual(vm.modeTitle, "模式未确认")
+        vm.toggleGameMode()
+        XCTAssertNil(vm.settings.pending)
+        connect(vm, game: false)
+        XCTAssertTrue(vm.modeStateAvailable)
+        XCTAssertEqual(vm.modeTitle, "HiFi 模式")
+    }
+
+    func testSwitchReadbackRejectsEmptyInvalidAndExtraBytes() async throws {
+        XCTAssertEqual(try ControllerVM.validatedSwitchResponse([0]), 0)
+        XCTAssertEqual(try ControllerVM.validatedSwitchResponse([1]), 1)
+        for payload: [UInt8] in [[], [2], [255], [1, 0]] {
+            XCTAssertThrowsError(try ControllerVM.validatedSwitchResponse(payload))
+        }
+    }
+
+    func testLatePushCannotRelightDisconnectedDevice() async {
+        let vm = ControllerVM(panelPreview: true)
+        vm.disconnectDevice(message: "设备失联")
+        vm.handlePush(cmd: MageProtocol.Cmd.ledLight.rawValue, payload: [1])
+        vm.handlePush(cmd: MageProtocol.Cmd.micSwitch.rawValue, payload: [1])
+        XCTAssertFalse(vm.ledOn)
+        XCTAssertFalse(vm.micOn)
+        XCTAssertFalse(vm.deviceStateAvailable)
+        connect(vm)
+        vm.handlePush(cmd: MageProtocol.Cmd.ledLight.rawValue, payload: [])
+        vm.handlePush(cmd: MageProtocol.Cmd.micSwitch.rawValue, payload: [2])
+        XCTAssertTrue(vm.ledOn)
+        XCTAssertTrue(vm.micOn)
+    }
+
+    func testSelectingActiveModeDoesNotToggleItOff() async {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm, game: true)
+        vm.setGameMode(true)
+        XCTAssertNil(vm.settings.pending)
+        connect(vm, game: false)
+        vm.setGameMode(false)
+        XCTAssertNil(vm.settings.pending)
+    }
+
+    func test71FailureKeepsWarningUntilBothHIDAndAudioRecover() async throws {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        let id = try XCTUnwrap(vm.begin71Transition(targetState: false))
+        XCTAssertFalse(vm.deviceControlsEnabled)
+        XCTAssertNil(vm.begin71Transition(targetState: false))
+        vm.finish71TransitionFailure("7.1 未恢复", transitionID: id)
+        XCTAssertFalse(vm.deviceTransitioning)
+        XCTAssertFalse(vm.connected)
+        XCTAssertFalse(vm.ledOn)
+        XCTAssertTrue(vm.connectionNeedsAttention)
+        XCTAssertTrue(vm.applyDevicePoll(led: 1, mic: 1, surround: 0, game: false,
+                                        audio: nil, pid: 0x4022, revision: vm.settings.revision))
+        vm.disconnectDevice(message: "仍未恢复")
+        XCTAssertTrue(vm.connectionNeedsAttention)
+        connect(vm, game: false)
+        XCTAssertFalse(vm.connectionNeedsAttention)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+        XCTAssertNil(vm.settingMessage)
+    }
+
+    func test71SuccessRejectsOldPollAndLeavesModeUnknownUntilReadback() async throws {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        let oldRevision = vm.settings.revision
+        let id = try XCTUnwrap(vm.begin71Transition(targetState: false))
+        let snapshot = DeviceRestartSnapshot(pid: 0x4022, ledOn: false, micOn: false,
+                                             surround71: false, sampleRate: 48_000,
+                                             availableRates: [48_000])
+        vm.finish71TransitionSuccess(snapshot, elapsed: 2, transitionID: id)
+        XCTAssertTrue(vm.deviceStateAvailable)
+        XCTAssertFalse(vm.gameModeKnown)
+        XCTAssertEqual(vm.modeTitle, "模式未确认")
+        XCTAssertFalse(vm.applyDevicePoll(led: 1, mic: 1, surround: 1, game: true,
+                                         audio: audio, pid: 0x4026, revision: oldRevision))
+        XCTAssertEqual(vm.pid, 0x4022)
+        XCTAssertFalse(vm.surround71)
+        XCTAssertFalse(vm.ledOn)
+        vm.finish71TransitionFailure("迟到的旧失败", transitionID: id)
+        XCTAssertTrue(vm.deviceStateAvailable)
+    }
+
+    func testSettingCompletionAfterDisconnectCannotOverrideRecovery() async throws {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        vm.toggleLED()
+        XCTAssertNotNil(vm.settings.pending)
+        vm.disconnectDevice(message: "设备失联")
+        XCTAssertNil(vm.settings.pending)
+        XCTAssertEqual(vm.settingMessage, "设备已断开，设置未确认")
+        connect(vm)
+        XCTAssertNil(vm.settingMessage)
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertTrue(vm.ledOn)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+        XCTAssertNil(vm.settingMessage)
+    }
+}
