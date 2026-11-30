@@ -30,18 +30,30 @@ func journal(_ text: String) {
 }
 journal("开始更新，目标=\(installed.path)，父进程=\(parentPID)")
 do {
-    try installed.path.write(to: work.appendingPathComponent("worker-ready"), atomically: true, encoding: .utf8)
-    for _ in 0..<120 {
-        if kill(parentPID, 0) != 0 { break }
-        Thread.sleep(forTimeInterval: 0.25)
-    }
-    guard kill(parentPID, 0) != 0 else {
-        throw AppUpdateError.processFailed("应用未退出，已取消更新；旧版本保持原样")
-    }
     guard let version = AppVersion(Bundle(url: staged)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") else {
         throw AppUpdateError.invalidRelease("待安装版本无效")
     }
     try UpdatePackage.validateBundle(staged, expectedVersion: version)
+    try installed.path.write(to: work.appendingPathComponent("worker-ready"), atomically: true, encoding: .utf8)
+    let parentExecutable = installed.appendingPathComponent("Contents/MacOS/MAGE Controller")
+    try UpdateParentExit.wait(
+        isRunning: { kill(parentPID, 0) == 0 || errno != ESRCH },
+        matchesInstalledApp: {
+            HelperProcessInspector.matches(pid: parentPID, executableURL: parentExecutable)
+        },
+        requestTermination: {
+            // Older clients cannot quit while their SwiftUI update sheet is modal.
+            // Only the original PID at the expected path and UID can receive SIGTERM.
+            guard HelperProcessInspector.matches(pid: parentPID, executableURL: parentExecutable) else {
+                if kill(parentPID, 0) != 0 && errno == ESRCH { return }
+                throw AppUpdateError.processFailed("旧 App 身份已变化，已取消更新")
+            }
+            journal("旧 App 未自行退出，已核对 PID、用户和安装路径，发送 SIGTERM")
+            guard kill(parentPID, SIGTERM) == 0 || errno == ESRCH else {
+                throw AppUpdateError.processFailed("无法结束旧 App，已取消更新；旧版本保持原样")
+            }
+        }
+    )
     journal("父进程已退出，更新包已验证，version=\(version)")
     let confirmation = work.appendingPathComponent("launch-confirmed")
     var isFirstLaunch = true
@@ -92,6 +104,10 @@ do {
     try? FileManager.default.removeItem(at: work)
 } catch {
     journal("更新失败：\(error.localizedDescription)")
+    try? error.localizedDescription.write(to: work.appendingPathComponent("worker-error.txt"),
+                                         atomically: true, encoding: .utf8)
+    // A surviving client restores its update UI from the error marker.
+    if kill(parentPID, 0) == 0 { exit(1) }
     let alert = NSAlert()
     alert.messageText = "MAGE Controller 更新失败"
     alert.informativeText = "\(error.localizedDescription)\n请重新打开应用后重试。更新前的版本已保留。"

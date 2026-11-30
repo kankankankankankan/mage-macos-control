@@ -1,6 +1,6 @@
 // [INPUT]: Shared update state and the controller's operation interlock
 // [OUTPUT]: Compact footer entry and an update sheet with release notes and progress
-// [POS]: Update UI stays outside the key list so long notes cannot shift mapping rows.
+// [POS]: Update UI stays outside the key list; its sheet explicitly permits app termination.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import MageKit
@@ -110,11 +110,27 @@ struct AppUpdateDetails: View {
         .padding(24)
         .frame(width: 440)
         .background(Color(nsColor: .windowBackgroundColor))
+        .background(UpdateSheetExitPolicy())
         .task { await updater.check(automatic: true) }
     }
 
     private var statusColor: Color {
         if case .failed = updater.state { return .orange }
         return .primary
+    }
+}
+
+// Update progress contains no unsaved document, so its sheet must not veto app exit.
+struct UpdateSheetExitPolicy: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { ExitPolicyView() }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        nsView.window?.preventsApplicationTerminationWhenModal = false
+    }
+
+    final class ExitPolicyView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.preventsApplicationTerminationWhenModal = false
+        }
     }
 }

@@ -1,5 +1,5 @@
 // [INPUT]: MageKit release client and package preparation; current app bundle
-// [OUTPUT]: Shared update state, progress, and explicit install-and-relaunch action
+// [OUTPUT]: Update progress, install-and-relaunch action, and worker failure recovery
 // [POS]: Main-actor UI coordinator. File work runs in UpdatePackage's actor.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -114,10 +114,26 @@ final class AppUpdateModel: ObservableObject {
                 }
                 throw AppUpdateError.processFailed("更新组件未确认启动，当前 App 保持运行；请查看更新日志")
             }
-            state = .installing
-            NSApp.terminate(nil)
+            await handOffInstallation(to: worker,
+                                      errorURL: prepared.worker.deletingLastPathComponent().appendingPathComponent("worker-error.txt")) {
+                NSApp.terminate(nil)
+            }
         } catch {
             state = .failed("更新失败：\(error.localizedDescription)")
         }
+    }
+
+    // If termination is refused, the live client must observe the worker's terminal result.
+    func handOffInstallation(to worker: Process, errorURL: URL,
+                             requestTermination: () -> Void) async {
+        state = .installing
+        requestTermination()
+        let status = await Task.detached {
+            worker.waitUntilExit()
+            return worker.terminationStatus
+        }.value
+        let detail = (try? String(contentsOf: errorURL, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        state = .failed("更新失败：\(detail.flatMap { $0.isEmpty ? nil : $0 } ?? "更新组件已退出（\(status)），当前 App 保持运行，请重试")")
     }
 }

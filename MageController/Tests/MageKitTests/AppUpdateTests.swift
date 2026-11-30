@@ -7,6 +7,66 @@ import CryptoKit
 @testable import MageKit
 
 final class AppUpdateTests: XCTestCase {
+    func testParentExitDoesNotSignalAClientThatQuitsNormally() throws {
+        var clock: TimeInterval = 0
+        var signals = 0
+        try UpdateParentExit.wait(isRunning: { clock < 0.2 }, matchesInstalledApp: { false },
+                                 requestTermination: { signals += 1 }, now: { clock },
+                                 sleep: { clock += $0 })
+        XCTAssertEqual(signals, 0)
+    }
+
+    func testParentExitRejectsUnknownProcessBeforeSendingSignal() {
+        var clock: TimeInterval = 0
+        var signals = 0
+        XCTAssertThrowsError(try UpdateParentExit.wait(
+            isRunning: { true }, matchesInstalledApp: { false },
+            requestTermination: { signals += 1 }, now: { clock }, sleep: { clock += $0 }
+        ))
+        XCTAssertEqual(signals, 0)
+        XCTAssertEqual(clock, 3, accuracy: 0.01)
+    }
+
+    func testParentExitAcceptsNaturalExitDuringIdentityCheck() throws {
+        var probes = 0
+        var signals = 0
+        try UpdateParentExit.wait(
+            grace: 0, isRunning: { probes += 1; return probes == 1 },
+            matchesInstalledApp: { false }, requestTermination: { signals += 1 }
+        )
+        XCTAssertEqual(signals, 0)
+    }
+
+    func testParentExitTimesOutWithoutReplacingAppWhenTerminationIsIgnored() {
+        var clock: TimeInterval = 0
+        var signals = 0
+        XCTAssertThrowsError(try UpdateParentExit.wait(
+            isRunning: { true }, matchesInstalledApp: { true },
+            requestTermination: { signals += 1 }, now: { clock }, sleep: { clock += $0 }
+        ))
+        XCTAssertEqual(signals, 1)
+        XCTAssertEqual(clock, 8, accuracy: 0.01)
+    }
+
+    func testParentExitTerminatesOnlyAnOwnedVerifiedFixtureProcess() throws {
+        let child = Process()
+        let executable = URL(fileURLWithPath: "/bin/sleep")
+        child.executableURL = executable
+        child.arguments = ["20"]
+        try child.run()
+        defer { if child.isRunning { child.terminate() }; child.waitUntilExit() }
+        var signals = 0
+        try UpdateParentExit.wait(
+            grace: 0, terminationTimeout: 3, isRunning: { child.isRunning },
+            matchesInstalledApp: {
+                HelperProcessInspector.matches(pid: child.processIdentifier, executableURL: executable)
+            },
+            requestTermination: { signals += 1; child.terminate() }
+        )
+        XCTAssertEqual(signals, 1)
+        XCTAssertFalse(child.isRunning)
+    }
+
     private func releaseData(_ changes: [String: Any] = [:]) throws -> Data {
         let base = "https://github.com/\(AppUpdateClient.repository)/releases"
         var object: [String: Any] = [

@@ -7,7 +7,7 @@ on:
         description: "Release version, for example 0.1.1 (must be new)"
         required: true
         type: string
-        default: "0.1.9"
+        default: "0.1.10"
 
 permissions:
   contents: write
