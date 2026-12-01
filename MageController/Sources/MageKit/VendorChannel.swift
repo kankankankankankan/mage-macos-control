@@ -1,6 +1,7 @@
-// IOHIDManager 设备通知与 MageProtocol 帧。
-// 串行厂商请求、响应、推送与设备移除通知。
-// 在专用 RunLoop 接收 Report 7，连接失效时结束等待。
+// [INPUT]: Numeric USB identifiers, MageProtocol frames, and IOHID callbacks.
+// [OUTPUT]: Serialized HID requests, reports, and connection cancellation.
+// [POS]: Vendor transport; rejects the unverified reboot opcode before any I/O.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 import Foundation
 import IOKit.hid
@@ -198,6 +199,7 @@ public final class VendorChannel: @unchecked Sendable {
 
     public enum Error: Swift.Error, LocalizedError {
         case deviceNotFound, openFailed(IOReturn), writeFailed(IOReturn), timeout, readOnlySession
+        case unverifiedRebootCommand
 
         public var errorDescription: String? {
             switch self {
@@ -211,6 +213,8 @@ public final class VendorChannel: @unchecked Sendable {
                 return "MAGE HID 响应超时"
             case .readOnlySession:
                 return "只读诊断会话仅允许查询设备状态"
+            case .unverifiedRebootCommand:
+                return "MAGE 重启命令尚未验证，已阻止发送"
             }
         }
     }
@@ -414,7 +418,8 @@ public final class VendorChannel: @unchecked Sendable {
     @discardableResult
     public func send(cmd: MageProtocol.Cmd, payload: [UInt8] = [],
                      set: Bool = false, timeout: TimeInterval = 1.5) throws -> [UInt8] {
-        try transactions.sync {
+        guard cmd != .rebootDevice else { throw Error.unverifiedRebootCommand }
+        return try transactions.sync {
             try sendSerialized(cmd: cmd, payload: payload, set: set, timeout: timeout)
         }
     }
@@ -424,6 +429,7 @@ public final class VendorChannel: @unchecked Sendable {
     /// and close, and a failed write still closes the old HID resources.
     public func sendRestartCommand(cmd: MageProtocol.Cmd, payload: [UInt8] = [],
                                    set: Bool = false) throws {
+        guard cmd != .rebootDevice else { throw Error.unverifiedRebootCommand }
         try transactions.writeAndClose {
             let output = VendorChannel.makeOutputReport(cmd: cmd, payload: payload, set: set)
             try writeSerialized(output.report)

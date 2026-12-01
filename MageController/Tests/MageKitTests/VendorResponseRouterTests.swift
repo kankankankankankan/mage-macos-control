@@ -1,11 +1,35 @@
-// MageKit 的厂商响应路由器与连接代次。
-// 验证移除设备时结束请求，并拒绝旧连接回包。
-// 隔离连接取消竞态，不打开真实 HID 设备。
+// [INPUT]: Injected transport callbacks and vendor response routing.
+// [OUTPUT]: Regression coverage for cancellation, device matching, and command gates.
+// [POS]: Hardware-free transport tests; forbidden commands must not write or close.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 import IOKit.hid
 @testable import MageKit
 
 final class VendorResponseRouterTests: XCTestCase {
+    func testUnverifiedRebootCannotWriteOrCloseAnActiveChannel() {
+        for readOnly in [false, true] {
+            var writes = 0
+            var closes = 0
+            let channel = VendorChannel(testWrite: { _ in writes += 1 },
+                                        testClose: { closes += 1 }, readOnly: readOnly)
+            for set in [false, true] {
+                XCTAssertThrowsError(try channel.send(cmd: .rebootDevice, set: set)) {
+                    guard case VendorChannel.Error.unverifiedRebootCommand = $0 else {
+                        return XCTFail("Expected the unverified command guard")
+                    }
+                }
+                XCTAssertThrowsError(try channel.sendRestartCommand(cmd: .rebootDevice, set: set)) {
+                    guard case VendorChannel.Error.unverifiedRebootCommand = $0 else {
+                        return XCTFail("Expected the unverified command guard")
+                    }
+                }
+            }
+            XCTAssertEqual(writes, 0)
+            XCTAssertEqual(closes, 0)
+        }
+    }
+
     func testNumericDeviceMatchingExcludesWarmer() {
         let matchings = VendorChannel.deviceMatchings
         XCTAssertEqual(matchings.count, 3)

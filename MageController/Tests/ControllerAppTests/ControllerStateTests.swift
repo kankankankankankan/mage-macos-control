@@ -15,6 +15,21 @@ final class ControllerStateTests: XCTestCase {
                                         audio: audio, pid: 0x4026, revision: vm.settings.revision))
     }
 
+    func testUnverifiedRebootDoesNotPublishRestartOrClearDeviceState() async {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        let status = vm.statusMessage
+        let revision = vm.settings.revision
+        vm.rebootDevice()
+        XCTAssertEqual(vm.settingMessage, "MAGE 重启命令尚未验证，请重新连接 USB")
+        XCTAssertEqual(vm.statusMessage, status)
+        XCTAssertEqual(vm.settings.revision, revision)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+        XCTAssertEqual(vm.pid, 0x4026)
+        XCTAssertFalse(vm.deviceTransitioning)
+        XCTAssertNil(vm.settings.pending)
+    }
+
     func testDisconnectClearsEveryDeviceValue() async {
         let vm = ControllerVM(panelPreview: true)
         connect(vm)

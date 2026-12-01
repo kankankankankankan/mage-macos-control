@@ -1,7 +1,7 @@
-// 厂商协议帧编解码（逆向自 FIIO Control 网页版，实测通过）
-//
-// 帧格式: [HEAD][START][seqHi][seqLo][cmd][len][payload...][crc8][0xEE]
-//   HEAD: 0xAA=设置 / 0xBB=查询    START: 0x0A / 0x0B
+// [INPUT]: Vendor command identifiers and payload bytes.
+// [OUTPUT]: AA/0A and BB/0B frame encoding, CRC checks, and response decoding.
+// [POS]: Codec used by VendorChannel; command definitions do not prove device support.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 import Foundation
 
@@ -34,7 +34,8 @@ public enum MageProtocol {
         case channel71Gain = 58
         case deviceName = 49
         case firmwareVersion = 11
-        case rebootDevice = 122   // 设备硬重启（模式切换失联兜底）
+        // Retained for compatibility; VendorChannel rejects this unverified opcode.
+        case rebootDevice = 122
     }
 
     // MARK: - 音效模式（HiFi ↔ 游戏）

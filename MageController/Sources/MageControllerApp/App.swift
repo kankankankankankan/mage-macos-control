@@ -478,7 +478,7 @@ final class ControllerVM: ObservableObject {
             guard let self,
                   self.deviceTransitioning,
                   self.deviceTransitionID == transitionID else { return }
-            self.statusMessage = "7.1 切换已超过 20 秒，正在安全收尾，请勿重复操作…"
+            self.statusMessage = "7.1 切换超过 20 秒：设备仍在重启。可继续等待，或重新插拔 USB 加速恢复。"
             fileLog("7.1 成功判定窗口已结束，等待不可取消的 HID/CoreAudio 调用安全收尾")
         }
 
@@ -498,9 +498,11 @@ final class ControllerVM: ObservableObject {
         connected = false
         pid = 0
         pollWork?.cancel()
+        // 对齐官方网页面板行为：切换 7.1 固件即重启（实测关约 40-60 秒、开可秒回），
+        // 一开始就明确引导，不把 20 秒超时前的等待伪装成「正在连接」
         statusMessage = targetState
-            ? "正在开启 7.1，等待设备重启重连…"
-            : "正在关闭 7.1，等待设备重启重连…"
+            ? "正在开启 7.1：设备重启中，指示灯会全部熄灭。请稍候；若设备久未恢复，请重新插拔 USB。"
+            : "正在关闭 7.1：设备重启中，指示灯会全部熄灭（约 40-60 秒）。请稍候；若设备久未恢复，请重新插拔 USB。"
         if !panelPreview { fileLog("7.1 切换开始 target=\(targetState ? 1 : 0)") }
         return transitionID
     }
@@ -554,7 +556,9 @@ final class ControllerVM: ObservableObject {
                     // Do not send a second device write after a failed re-enumeration.
                     // The normal poll loop keeps watching for a late USB/HID appearance.
                     self.finish71TransitionFailure(
-                        "7.1 未在 20 秒内恢复：\(detail)。已停止自动重启，继续等待 USB 重新出现。",
+                        // 实测（2026-12-01）：关 7.1 固件需整机重启约 40-60 秒（开只要 2 秒），
+                        // 超窗后提示明确引导，避免用户误判为永久失联
+                        "7.1 已关闭，设备正在重启（通常需要 40-60 秒）。App 会继续等待；若 1 分钟内未恢复，请重新插拔 USB。",
                         transitionID: transitionID
                     )
                 }
@@ -621,30 +625,9 @@ final class ControllerVM: ObservableObject {
         submitSetting(.gameMode, target: target)
     }
 
-    /// 手动重启设备（REBOOT_DEVICE 122）：设备状态异常时的硬复位手段。
-    /// 重启后设备会从总线消失再重枚举，正常轮询会自动重连并读回状态。
+    // The official reboot opcode found in another protocol is unverified for MAGE.
     func rebootDevice() {
-        guard !panelPreview else { return }
-        guard deviceControlsEnabled else { return }
-        statusMessage = "正在重启设备…"
-        fileLog("发送 REBOOT_DEVICE(122)")
-        let channel = channel
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                try channel.send(cmd: .rebootDevice, payload: [], set: true)
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.statusMessage = "设备重启中，等待重连…"
-                    fileLog("REBOOT_DEVICE 已发送，等待设备重枚举")
-                }
-            } catch {
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.statusMessage = "重启命令失败: \(error)"
-                    fileLog("REBOOT_DEVICE 失败: \(error)")
-                }
-            }
-        }
+        settingMessage = "MAGE 重启命令尚未验证，请重新连接 USB"
     }
 
     func setRate(_ rate: Double) {
@@ -1148,8 +1131,9 @@ struct MenuContent: View {
                                 isOn: vm.surround71, enabled: vm.deviceControlsEnabled,
                                 stateKnown: vm.deviceStateAvailable,
                                 pending: vm.deviceTransitioning) { vm.toggle71() }
-                menuRow("重启设备", icon: "arrow.triangle.2.circlepath") { vm.rebootDevice() }
-                    .disabled(!vm.deviceControlsEnabled || vm.panelPreview)
+                menuRow("设备重启 · 尚未支持", icon: "arrow.triangle.2.circlepath") { vm.rebootDevice() }
+                    .disabled(true)
+                    .help("尚未确认 MAGE 的重启协议，请重新连接 USB")
             }
 
             Text(vm.settingMessage ?? (vm.panelPreview ? "本机预览 · 模拟响应" : ""))
