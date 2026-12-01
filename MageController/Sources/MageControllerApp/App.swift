@@ -556,9 +556,10 @@ final class ControllerVM: ObservableObject {
                     // Do not send a second device write after a failed re-enumeration.
                     // The normal poll loop keeps watching for a late USB/HID appearance.
                     self.finish71TransitionFailure(
-                        // 实测（2026-12-01）：关 7.1 固件需整机重启约 40-60 秒（开只要 2 秒），
-                        // 超窗后提示明确引导，避免用户误判为永久失联
-                        "7.1 已关闭，设备正在重启（通常需要 40-60 秒）。App 会继续等待；若 1 分钟内未恢复，请重新插拔 USB。",
+                        // 实测（2026-12-01）：固件重启可能需 40-60 秒，且开关两方向都可能
+                        // 不自动回连（开：11-30 曾 62 秒；今 16:54 开 7.1 挂起至重插）。
+                        // 超窗后明确引导重插，文案随 targetState 区分方向
+                        "7.1 正在\(targetState ? "开启" : "关闭")：设备仍在重启。若 1 分钟内未恢复，请拔掉再插上 USB——部分固件版本切换 7.1 后必须重新插拔。",
                         transitionID: transitionID
                     )
                 }
