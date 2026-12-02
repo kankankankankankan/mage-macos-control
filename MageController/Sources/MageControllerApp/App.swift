@@ -565,11 +565,11 @@ final class ControllerVM: ObservableObject {
                 case .recoveryFailure(let detail):
                     // Do not send a second device write after a failed re-enumeration.
                     // The normal poll loop keeps watching for a late USB/HID appearance.
+                    // 实测（2026-12-02）：关 7.1 固件挂死率高（官方面板同样挂死并提示
+                    // 「需要重新连接设备」），超窗后直接把「请重插」放在句首，不再以
+                    // 「正在关闭/开启」开头造成仍在进行中的错觉。重插后 poll() 自动重连。
                     self.finish71TransitionFailure(
-                        // 实测（2026-12-01）：固件重启可能需 40-60 秒，且开关两方向都可能
-                        // 不自动回连（开：11-30 曾 62 秒；今 16:54 开 7.1 挂起至重插）。
-                        // 超窗后明确引导重插，文案随 targetState 区分方向
-                        "7.1 正在\(targetState ? "开启" : "关闭")：设备仍在重启。若 1 分钟内未恢复，请拔掉再插上 USB——部分固件版本切换 7.1 后必须重新插拔。",
+                        "请拔掉 USB 线再插上：设备\(targetState ? "开启" : "关闭") 7.1 后未能自行恢复，重新插入后软件会自动连接。",
                         transitionID: transitionID
                     )
                 }
