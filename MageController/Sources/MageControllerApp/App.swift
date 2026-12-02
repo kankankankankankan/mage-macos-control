@@ -865,6 +865,18 @@ final class ControllerVM: ObservableObject {
         )
         let permissions = KeyAccessPermissions(accessibility: accessibility,
                                                listenEvents: listenEvents, postEvents: postEvents)
+        // 用户主动开启时，对缺失的发送/监听权限主动发起系统授权弹窗（各弹一次）。
+        // 7.1 切换后自动恢复（persistPreference=false）时不弹，避免打断切换流程。
+        if persistPreference {
+            if !postEvents {
+                fileLog("按键拦截权限请求: postEvents")
+                CGRequestPostEventAccess()
+            }
+            if !listenEvents {
+                fileLog("按键拦截权限请求: listenEvents")
+                CGRequestListenEventAccess()
+            }
+        }
         helperPermissionHelp = false
         keyTap.updateConfig(loadConfig())
         keyTap.onLog = { fileLog("[按键] " + $0) }
