@@ -73,6 +73,9 @@ final class ControllerVM: ObservableObject {
     private var transitionErrorMessage: String?
     private var deviceTransitionID: UUID?
     private let transitionInterlock = DeviceTransitionInterlock()
+    /// 7.1 切换前按键拦截是否在运行；切换完成后据此恢复
+    /// （实测 2026-12-02：任何存活的 HID 句柄都会卡死固件重启，必须先释放再发 cmd 56）
+    private var resumeKeyTapAfterTransition = false
     private var helperRecoveryGeneration = 0
     private var shortcutRelayObserver: NSObjectProtocol?
     /// 轮询连续失败次数：设备 HID 偶发抖动（按键爆发时忙）单次失败不打掉已连接态，
@@ -498,6 +501,13 @@ final class ControllerVM: ObservableObject {
         connected = false
         pid = 0
         pollWork?.cancel()
+        // 切换 7.1 会触发固件重启。实测（2026-12-02）：只要还有存活的 HID 句柄
+        // （含 App 内 keyTap 的共享监听），固件重启就可能卡死。先释放全部句柄再发命令。
+        resumeKeyTapAfterTransition = helperEnabled
+        if case .running = keyTap.state {
+            keyTap.stop()
+            if !panelPreview { fileLog("7.1 切换前已暂停按键拦截（释放 HID 句柄）") }
+        }
         // 对齐官方网页面板行为：切换 7.1 固件即重启（实测关约 40-60 秒、开可秒回），
         // 一开始就明确引导，不把 20 秒超时前的等待伪装成「正在连接」
         statusMessage = targetState
@@ -597,6 +607,16 @@ final class ControllerVM: ObservableObject {
             snapshot.micOn ? 1 : 0
         )) }
         poll(force: true)
+        resumeKeyTapAfter71Transition()
+    }
+
+    /// 7.1 切换结束后恢复按键拦截（切换前为防固件卡死而暂停）
+    private func resumeKeyTapAfter71Transition() {
+        guard resumeKeyTapAfterTransition else { return }
+        resumeKeyTapAfterTransition = false
+        helperRunning = false
+        startHelper(persistPreference: false)
+        if !panelPreview { fileLog("7.1 切换结束，按键拦截已恢复") }
     }
 
     func finish71TransitionFailure(_ message: String, transitionID: UUID) {
@@ -608,6 +628,7 @@ final class ControllerVM: ObservableObject {
         disconnectDevice(message: message)
         if !panelPreview { fileLog(message) }
         poll()
+        resumeKeyTapAfter71Transition()
     }
 
     // MARK: - 音效模式切换（HiFi ↔ 游戏，经 EQ 预设 cmd 22）
