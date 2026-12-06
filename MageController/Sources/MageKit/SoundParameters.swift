@@ -8,16 +8,27 @@ public struct SoundPreset: Identifiable, Equatable, Sendable {
     public let name: String
     public let game: Bool
     public var custom: Bool { (160...162).contains(id) || (416...418).contains(id) }
-    public static let all: [SoundPreset] = {
-        let music = ["爵士", "流行", "摇滚", "舞曲", "节奏蓝调", "古典", "嘻哈"]
-        return music.enumerated().map { SoundPreset(id: UInt16($0.offset), name: $0.element, game: false) }
-            + (0..<3).map { SoundPreset(id: UInt16(160 + $0), name: "USER \($0 + 1)", game: false) }
-            + [SoundPreset(id: 240, name: "关闭 EQ", game: false)]
-            + ["FPS · 射击", "ACT · 动作", "MOBA · 竞技", "MUG · 音游"].enumerated().map {
-                SoundPreset(id: UInt16(257 + $0.offset), name: $0.element, game: true)
-            }
-            + (0..<3).map { SoundPreset(id: UInt16(416 + $0), name: "GAME USER \($0 + 1)", game: true) }
-    }()
+
+    public static let all: [SoundPreset] = [
+        SoundPreset(id: 0, name: "爵士", game: false),
+        SoundPreset(id: 1, name: "流行", game: false),
+        SoundPreset(id: 2, name: "摇滚", game: false),
+        SoundPreset(id: 3, name: "舞曲", game: false),
+        SoundPreset(id: 4, name: "节奏蓝调", game: false),
+        SoundPreset(id: 5, name: "古典", game: false),
+        SoundPreset(id: 6, name: "嘻哈", game: false),
+        SoundPreset(id: 160, name: "USER 1", game: false),
+        SoundPreset(id: 161, name: "USER 2", game: false),
+        SoundPreset(id: 162, name: "USER 3", game: false),
+        SoundPreset(id: 240, name: "关闭 EQ", game: false),
+        SoundPreset(id: 257, name: "FPS · 射击", game: true),
+        SoundPreset(id: 258, name: "ACT · 动作", game: true),
+        SoundPreset(id: 259, name: "MOBA · 竞技", game: true),
+        SoundPreset(id: 260, name: "MUG · 音游", game: true),
+        SoundPreset(id: 416, name: "GAME USER 1", game: true),
+        SoundPreset(id: 417, name: "GAME USER 2", game: true),
+        SoundPreset(id: 418, name: "GAME USER 3", game: true),
+    ]
 }
 
 public enum SoundParameterError: LocalizedError {
