@@ -1,7 +1,6 @@
 // [INPUT]: One-shot mode write, HID state queries, and USB audio recovery snapshot
-// [OUTPUT]: Confirmed recovery only when HID and audio are both available
+// [OUTPUT]: One-shot switching and write-free reconnect; HID and audio must both recover
 // [POS]: Device transition coordinator; waiting never adds a device write.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
 public enum DeviceTransitionKind: Equatable {
@@ -147,13 +146,25 @@ public struct DeviceRestartCoordinator {
         io: DeviceRestartIO,
         observe: (_ message: String) -> Void = { _ in }
     ) -> DeviceRestartResult {
-        let deadline = RecoveryDeadline(start: startedAt, timeout: timeout)
         do {
             try io.sendRestart(targetState)
         } catch {
             return .commandFailure(error.localizedDescription)
         }
+        return recover(targetState: targetState, startedAt: startedAt, timeout: timeout,
+                       retryDelay: retryDelay, io: io, observe: observe)
+    }
 
+    /// Reopen and query only. A reconnect never repeats the mode-changing write.
+    public func recover(
+        targetState: Bool? = nil,
+        startedAt: TimeInterval,
+        timeout: TimeInterval,
+        retryDelay: TimeInterval,
+        io: DeviceRestartIO,
+        observe: (_ message: String) -> Void = { _ in }
+    ) -> DeviceRestartResult {
+        let deadline = RecoveryDeadline(start: startedAt, timeout: timeout)
         guard deadline.contains(now()) else {
             io.close()
             return .recoveryFailure("命令发送或旧通道收尾超过成功判定窗口")
@@ -188,7 +199,7 @@ public struct DeviceRestartCoordinator {
                     io.close()
                     break
                 }
-                guard surround == targetState else {
+                guard targetState == nil || surround == targetState else {
                     lastObservation = "设备已出现，但 7.1 仍为 \(surround ? 1 : 0)"
                     observe(lastObservation)
                     io.close()

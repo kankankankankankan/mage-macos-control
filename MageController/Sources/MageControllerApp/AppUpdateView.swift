@@ -1,7 +1,6 @@
 // [INPUT]: Shared update state and the controller's operation interlock
-// [OUTPUT]: Compact footer entry and an update sheet with release notes and progress
+// [OUTPUT]: Footer entry and standalone update window sharing release notes and installation state
 // [POS]: Update UI stays outside the key list; its sheet explicitly permits app termination.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import MageKit
 
@@ -24,7 +23,7 @@ struct AppUpdateFooter: View {
         .help(updater.statusText)
         .sheet(isPresented: $showingDetails) {
             AppUpdateDetails(updater: updater,
-                             installAllowed: !vm.deviceTransitioning && !vm.helperTransitioning && vm.settings.pending == nil)
+                             installAllowed: !vm.deviceTransitioning && !vm.helperTransitioning && vm.settings.pending == nil && !vm.soundBusy)
         }
     }
 
@@ -42,6 +41,8 @@ struct AppUpdateFooter: View {
 struct AppUpdateDetails: View {
     @ObservedObject var updater: AppUpdateModel
     var installAllowed: Bool
+    var checksOnAppear = true
+    var closeWindow: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -53,7 +54,9 @@ struct AppUpdateDetails: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { dismiss() } label: {
+                Button {
+                    if let closeWindow { closeWindow() } else { dismiss() }
+                } label: {
                     Image(systemName: "xmark").frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain).disabled(updater.state == .installing)
@@ -111,7 +114,7 @@ struct AppUpdateDetails: View {
         .frame(width: 440)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(UpdateSheetExitPolicy())
-        .task { await updater.check(automatic: true) }
+        .task { if checksOnAppear { await updater.check(automatic: true) } }
     }
 
     private var statusColor: Color {
@@ -132,5 +135,18 @@ struct UpdateSheetExitPolicy: NSViewRepresentable {
             super.viewDidMoveToWindow()
             window?.preventsApplicationTerminationWhenModal = false
         }
+    }
+}
+
+// The standalone window observes the same device interlock as the main-panel sheet.
+struct StandaloneUpdateView: View {
+    @EnvironmentObject private var vm: ControllerVM
+    var closeWindow: () -> Void
+
+    var body: some View {
+        AppUpdateDetails(updater: AppUpdateModel.shared,
+                         installAllowed: !vm.deviceTransitioning && !vm.helperTransitioning && vm.settings.pending == nil && !vm.soundBusy,
+                         checksOnAppear: false,
+                         closeWindow: closeWindow)
     }
 }

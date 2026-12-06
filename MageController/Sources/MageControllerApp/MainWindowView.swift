@@ -1,59 +1,8 @@
 // [INPUT]: ControllerVM confirmed device state and local key configuration.
-// [OUTPUT]: Main window, shared key hover, and explicit unknown device states.
+// [OUTPUT]: Main panel layout, shared key hover, and explicit device states.
 // [POS]: UI projection; device operations remain gated by the model.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import MageKit
-
-// MARK: - 液态玻璃卡片
-// 参照 Kubai087《液态玻璃材质》(x.com/Kubai087/status/2117782193108082923) 的配方：
-//   ① 投影：体积感柔影（.shadow 大尺寸低透明）
-//   ② 模糊与提亮：由 .regularMaterial 承担（系统视觉特效，自动采样背后内容）
-//   ③ 边缘折射：原文用 SVG 位移贴图 + 色散，SwiftUI 无位移滤镜，
-//      以边缘渐变描边近似「边缘一圈更亮、像被压弯」的感觉
-//   ⑤ 边缘光：左上亮 + 右下暗一道，再向内缩进补一道微光
-// （④着色/⑥文字混合模式/⑦自动深浅：系统材质与系统色已自带，不重复实现）
-
-struct LiquidGlassCard: ViewModifier {
-    var cornerRadius: CGFloat
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return content
-            .background {
-                shape
-                    .fill(.regularMaterial)
-                    .shadow(color: .black.opacity(0.28), radius: 26, y: 12)
-            }
-            .overlay {
-                ZStack {
-                    // 主边缘光：左上亮 → 右下暗，模拟玻璃受光
-                    shape.stroke(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .white.opacity(0.55), location: 0.0),
-                                .init(color: .white.opacity(0.08), location: 0.35),
-                                .init(color: .clear, location: 0.55),
-                                .init(color: .black.opacity(0.14), location: 0.8),
-                                .init(color: .black.opacity(0.24), location: 1.0),
-                            ],
-                            startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1)
-                    // 内缩一道微亮边，增强「厚玻璃」体积感
-                    shape
-                        .stroke(.white.opacity(0.10), lineWidth: 0.5)
-                        .padding(1.5)
-                }
-            }
-    }
-}
-
-extension View {
-    /// 液态玻璃卡片：regularMaterial + 体积投影 + 边缘光（双描边）
-    func liquidGlassCard(cornerRadius: CGFloat) -> some View {
-        modifier(LiquidGlassCard(cornerRadius: cornerRadius))
-    }
-}
 
 // MARK: - 窗口透明配置（配合 hiddenTitleBar 实现悬浮玻璃卡片）
 
@@ -159,6 +108,8 @@ struct MainWindowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     typealias RowID = DeviceKey
+    static let preferredSize = NSSize(width: 1060, height: 720)
+    static let minimumSize = NSSize(width: 860, height: 600)
 
     var body: some View {
         ZStack {
@@ -167,33 +118,31 @@ struct MainWindowView: View {
                 .fill(.ultraThinMaterial)
 
             VStack(spacing: 0) {
-                // 标题（红绿灯左侧由系统绘制在玻璃上）；不参与点击，让拖动穿透到底层
                 Text("MAGE Controller")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 13, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .allowsHitTesting(false)
-                    .padding(.top, 16)
-
-                // 状态胶囊
-                statusCapsule
-                    .padding(.horizontal, 40)
-                    .padding(.top, 8)
-
-                HStack(alignment: .top, spacing: 20) {
-                    leftPanel
-                        .frame(width: 336)
-                    rightPanel
-                        .frame(width: 380)
+                    .frame(height: 43)
+                Divider()
+                HStack(alignment: .top, spacing: 18) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            leftPanel
+                            Divider()
+                            mappingPanel
+                        }
+                        .padding(.trailing, 5)
+                    }
+                    .frame(width: 248)
+                    Divider()
+                    SoundParametersView(vm: vm)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                .frame(height: 516)
-                .padding(.horizontal, 32)
-                .padding(.top, 16)
-
-                Spacer(minLength: 0)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
             }
         }
-        .frame(width: 800, height: 640)
+        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
         // 仅顶部标题栏区域可拖动窗口：全窗口拖动层会让点按留白/缝隙时误拖（用户报「乱飘」）；
         // 左侧留出红绿灯区域，避免遮挡关闭按钮
         .overlay(alignment: .top) {
@@ -221,42 +170,11 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: 状态胶囊
-
-    private var statusCapsule: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 10, height: 10)
-            Text(statusTitle)
-                .font(.system(size: 13))
-                .lineLimit(2)
-                .help(vm.statusMessage)
-            Spacer()
-            Text(statusDetail)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-        }
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 26)
-        .frame(height: 48)
-        .background { Capsule().fill(.regularMaterial) }
-        .overlay { Capsule().stroke(strokeColor(strong: false), lineWidth: 1) }
-    }
-
     private var statusTitle: String {
-        if vm.deviceTransitioning { return "MAGE 雪漫天 · 设备重启重连中" }
+        if vm.deviceTransitioning { return "MAGE 雪漫天 · 重新连接中" }
         if !vm.connected || !vm.audioReady { return vm.statusMessage }
         if vm.panelPreview { return "MAGE 雪漫天 · 本机预览" }
         return vm.diagnosticReadOnly ? "MAGE 雪漫天 · 已连接 · 只读诊断" : "MAGE 雪漫天 · 已连接"
-    }
-
-    private var statusDetail: String {
-        if vm.deviceTransitioning { return "请稍候" }
-        if vm.connected && !vm.audioReady { return "设备控制暂不可用" }
-        return vm.connected
-            ? "\(formatRate(vm.sampleRate)) · \(vm.modeTitle)\(vm.surround71 ? " · 7.1" : "")"
-            : "—"
     }
 
     private var statusColor: Color {
@@ -269,10 +187,19 @@ struct MainWindowView: View {
     // MARK: 左栏：设备状态
 
     private var leftPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("设备状态")
-                .font(.system(size: 12, weight: .semibold))
-                .frame(height: 16)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("设备状态").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Circle().fill(statusColor).frame(width: 5, height: 5)
+                Text(deviceConnectionLabel)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .help(statusTitle)
+            if !vm.deviceStateAvailable {
+                Button("重新连接") { vm.reconnectDevice() }
+                    .controlSize(.small).disabled(!vm.reconnectEnabled)
+            }
 
             DeviceLineArt(
                 musicOn: vm.modeStateAvailable && vm.ledOn && !vm.gameMode,
@@ -282,92 +209,70 @@ struct MainWindowView: View {
                 rate: vm.sampleRate,
                 highlightedKey: hoveredRow
             )
-            .frame(width: 231, height: 126)
+            .frame(width: 200, height: 109)
             .frame(maxWidth: .infinity)
-            .padding(.top, 12)
+            .padding(.top, 4)
 
             // 灯位图例（颜色与线稿灯一致：跟随采样率）
             let lampTint = lampColor(rate: vm.sampleRate)
-            HStack(spacing: 14) {
+            HStack(spacing: 8) {
                 legendDot(on: vm.modeStateAvailable && vm.ledOn && !vm.gameMode, "音乐", color: lampTint)
                 legendDot(on: vm.modeStateAvailable && vm.ledOn && vm.gameMode, "游戏", color: lampTint)
                 legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.surround71, "7.1", color: lampTint)
                 legendDot(on: vm.deviceStateAvailable && vm.ledOn && vm.micOn, "麦克风", color: Color(hex: 0x4FC3F7))
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 8)
+            .padding(.bottom, 4)
 
-            // 音效模式胶囊（可点击切换 HiFi ↔ 游戏）
-            HStack(spacing: 12) {
-                modePillButton("HiFi 音乐", active: vm.modeStateAvailable && !vm.gameMode) { vm.setGameMode(false) }
-                modePillButton("游戏模式", active: vm.modeStateAvailable && vm.gameMode) { vm.setGameMode(true) }
-            }
-            .padding(.top, 14)
-
-            Text("采样率")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.top, 12)
-
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
-                ForEach(rateChoices, id: \.self) { rate in
-                    rateChip(rate)
+            HStack {
+                Text("输出采样率").font(.system(size: 11)).foregroundStyle(.secondary)
+                Spacer()
+                Menu(vm.deviceStateAvailable ? formatRate(vm.sampleRate) : "—") {
+                    ForEach(vm.availableRates, id: \.self) { rate in
+                        Button(formatRate(rate)) { vm.setRate(rate) }
+                    }
                 }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(!vm.deviceControlsEnabled || vm.availableRates.isEmpty)
+                .help("手动设置 macOS 输出设备格式")
             }
-            .padding(.top, 6)
-
-            Text("麦克风键：按一下静音，再按恢复")
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-                .padding(.top, 10)
-
-            Toggle("按后自动恢复麦克风", isOn: Binding(
-                get: { config.micAutoUnmute },
-                set: { value in
-                    var updated = config
-                    updated.micAutoUnmute = value
-                    if vm.saveConfig(updated) { config = updated }
-                }
-            ))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(.green)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .padding(.top, 6)
-
-            Spacer(minLength: 8)
-
-            Divider()
-                .padding(.top, 8)
-
             DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
                             isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
                             stateKnown: vm.deviceStateAvailable,
-                            pending: vm.settings.pending?.setting == .indicator) { vm.toggleLED() }
-            .frame(height: 44)
+                            pending: vm.settings.pending?.setting == .indicator,
+                            showsBackground: false) { vm.toggleLED() }
+            DeviceSwitchRow(title: "7.1 环绕", icon: "speaker.wave.3.fill",
+                            isOn: vm.surround71, enabled: vm.deviceControlsEnabled,
+                            stateKnown: vm.deviceStateAvailable, pending: vm.deviceTransitioning,
+                            showsBackground: false) { vm.toggle71() }
 
-            Text(deviceControlMessage)
-                .font(.system(size: 10))
-                .foregroundStyle(vm.settings.pending == nil ? Color.orange : Color.secondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .topLeading)
+            DeviceSwitchRow(title: "按后自动恢复麦克风", icon: "mic.badge.plus",
+                            isOn: config.micAutoUnmute, enabled: true,
+                            showsBackground: false) {
+                var updated = config
+                updated.micAutoUnmute.toggle()
+                if vm.saveConfig(updated) { config = updated }
+            }
+
+            if !deviceControlMessage.isEmpty {
+                Text(deviceControlMessage).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(20)
-        .liquidGlassCard(cornerRadius: 16)
+    }
+
+    private var deviceConnectionLabel: String {
+        if vm.panelPreview { return "本机预览" }
+        if vm.deviceTransitioning { return "重新连接中" }
+        if !vm.connected { return "未连接" }
+        return vm.deviceStateAvailable ? "已连接" : "音频恢复中"
     }
 
     private var deviceControlMessage: String {
         if let message = vm.settingMessage { return message }
         if vm.deviceTransitioning { return vm.statusMessage }
         return ""
-    }
-
-    private var rateChoices: [Double] {
-        // 全量展示（MAGE 规格 PCM 32bit/384kHz + DSD256，经 DoP 表现为高 PCM 档）
-        vm.availableRates.isEmpty
-            ? [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000]
-            : vm.availableRates
     }
 
     private func legendDot(on: Bool, _ label: String, color: Color = Color(hex: 0x4FC3F7)) -> some View {
@@ -389,60 +294,12 @@ struct MainWindowView: View {
         rate <= 48050 ? Color(hex: 0x4FC3F7) : .yellow
     }
 
-    private func modePill(_ title: String, active: Bool) -> some View {
-        Text(title)
-            .font(.system(size: 12, weight: active ? .bold : .regular))
-            .foregroundStyle(.primary.opacity(active ? 1 : 0.6))
-            .frame(width: 142, height: 36)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(active ? 0.12 : 0.06))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(strokeColor(strong: active), lineWidth: 1)
-            }
-    }
+    // MARK: 按键映射
 
-    /// 可点击的模式胶囊（音效模式切换）
-    private func modePillButton(_ title: String, active: Bool,
-                                action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            modePill(title, active: active)
-        }
-        .buttonStyle(.plain)
-        .disabled(!vm.deviceControlsEnabled)
-        .help("点击切换音效模式")
-    }
-
-    private func rateChip(_ rate: Double) -> some View {
-        let selected = abs(vm.sampleRate - rate) < rate * 0.01
-        return Button {
-            vm.setRate(rate)
-        } label: {
-            Text(formatRate(rate))
-                .font(.system(size: 10))
-                .foregroundStyle(.primary.opacity(selected ? 1 : 0.6))
-                .frame(width: 92, height: 26)
-                .background {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(selected ? 0.12 : 0.06))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(strokeColor(strong: selected), lineWidth: 1)
-                }
-        }
-        .buttonStyle(.plain)
-        .disabled(!vm.deviceControlsEnabled)
-    }
-
-    // MARK: 右栏：按键映射
-
-    private var rightPanel: some View {
+    private var mappingPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("按键映射")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .frame(height: 16)
 
             ScrollViewReader { proxy in
@@ -457,7 +314,7 @@ struct MainWindowView: View {
                             }
                             bindingRow(row)
                                 .padding(.horizontal, 8)
-                                .frame(height: 52)
+                                .frame(height: 32)
                                 .background {
                                     let tint = KeyHoverStyle.tint(for: colorScheme)
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -492,66 +349,35 @@ struct MainWindowView: View {
                     }
                 }
             }
-            .frame(maxHeight: shellRow == nil ? 317 : .infinity)
-            .padding(.top, 12)
+            .frame(height: shellRow == nil ? 197 : 241)
+            .padding(.top, 6)
 
             Divider()
 
-            Toggle(isOn: Binding(get: { vm.helperRunning }, set: { _ in vm.toggleHelper() })) {
-                Label("按键拦截", systemImage: "keyboard.badge.ellipsis")
-                    .font(.system(size: 12))
+            DeviceSwitchRow(title: "按键拦截", icon: "keyboard.badge.ellipsis",
+                            isOn: vm.helperRunning, enabled: vm.helperControlEnabled,
+                            showsBackground: false) { vm.toggleHelper() }
+
+            if !helperStatusText.isEmpty {
+                Text(helperStatusText).font(.caption).foregroundStyle(helperStatusColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .toggleStyle(.switch)
-            .tint(.green)
-            .frame(height: 44)
-            .disabled(!vm.helperControlEnabled)
 
-            Text("开启后，设备按键不再触发系统默认行为（调音量、切歌），改为你上方自定义的快捷键；关闭则恢复出厂行为。想自定义按键就需要开启。")
-                .font(.system(size: 9))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-
-            Text(helperStatusText)
-                .font(.system(size: 10))
-                .foregroundStyle(helperStatusColor)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .topLeading)
-                .help(helperStatusText)
-
-            if vm.helperPermissionHelp {
-                Button("检查系统权限…") { vm.openHelperPermissionSettings() }
+            if let pane = vm.helperPermissionPane {
+                Button(pane.buttonTitle) { vm.openHelperPermissionSettings(pane) }
                     .buttonStyle(.link)
                     .font(.system(size: 10))
             }
 
-            Spacer(minLength: 0)
-
-            // 作者与项目链接
-            HStack(spacing: 4) {
-                Text("MAGE Controller · 作者")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                Button("kankankankankan") {
-                    NSWorkspace.shared.open(URL(string: "https://github.com/kankankankankankan")!)
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 9))
-                Text("·")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
-                Button("GitHub 项目") {
-                    NSWorkspace.shared.open(URL(string: "https://github.com/kankankankankankan/mage-macos-control")!)
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 9))
+            HStack(spacing: 8) {
+                Link("GitHub 项目", destination: URL(string: "https://github.com/kankankankankan/mage-macos-control")!)
+                    .help("作者 kankankankankan")
+                    .font(.caption)
                 Spacer(minLength: 4)
                 AppUpdateFooter()
             }
             .padding(.top, 10)
         }
-        .padding(20)
-        .liquidGlassCard(cornerRadius: 16)
     }
 
     private func shellEditor(_ row: RowID) -> some View {
@@ -609,20 +435,22 @@ struct MainWindowView: View {
     }
 
     private func bindingRow(_ row: RowID) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 8) {
             keycap(row)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
-                    .font(.system(size: 13))
+                    .font(.system(size: 12))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
                 if !row.caption.isEmpty {
                     Text(row.caption)
                         .font(.system(size: 9))
+                        .lineLimit(1)
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(height: 40, alignment: .center)
-            Spacer()
+            .layoutPriority(1)
+            Spacer(minLength: 3)
             pill(row)
         }
         .contentShape(Rectangle())
@@ -636,16 +464,16 @@ struct MainWindowView: View {
                 .stroke(strokeColor(strong: false), lineWidth: 1)
             if let symbol = row.systemSymbol {
                 Image(systemName: symbol)
-                    .font(.system(size: row == .mic ? 14 : 16, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .frame(width: 24, height: 24, alignment: .center)
                     .foregroundStyle(.primary)
             } else {
                 Text(row.symbol)
-                    .font(.system(size: row == .menu ? 14 : 16, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.primary)
             }
         }
-        .frame(width: 40, height: 40)
+        .frame(width: 24, height: 24)
         .shadow(color: .black.opacity(0.15), radius: 2, y: 2)
     }
 
@@ -669,8 +497,8 @@ struct MainWindowView: View {
                     .foregroundStyle(.primary.opacity(recording || action.isKeystroke ? 1 : 0.55))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 14)
-            .frame(width: 160, height: 26)
+            .padding(.horizontal, 4)
+            .frame(width: 78, height: 23)
             .background {
                 Capsule().fill(Color.primary.opacity(recording ? 0.05 : 0.08))
             }

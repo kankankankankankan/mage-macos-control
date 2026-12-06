@@ -1,6 +1,6 @@
-// VendorChannel 的数值设备筛选、按键配置与系统媒体事件。
-// MAGE 共享按键订阅、快捷键执行与媒体事件抑制。
-// App 内按键链路，与厂商控制通道并存。
+// [INPUT]: VendorChannel device matching, local key configuration, and system media events.
+// [OUTPUT]: Shared HID subscription, media suppression, action execution, and typed start failures.
+// [POS]: App-side input listener running alongside the vendor control channel.
 // 共享监听与系统事件抑制：
 //   1. IOHIDManager 共享模式（不 seize）监听 MAGE 的 consumer 按键 —— 厂商通道保持在线；
 //   2. CGEventTap 拦截 NSSystemDefined 媒体键事件，与 HID 命中做 300ms 时间窗相关性匹配：
@@ -16,7 +16,12 @@ import AppKit
 import IOKit.hid
 
 public final class KeyTapV2 {
-    public enum State { case stopped, running, failed(String) }
+    public enum State { case stopped, running, failed(StartFailure) }
+
+    public enum StartFailure {
+        case eventTap
+        case hidOpen(IOReturn)
+    }
 
     public private(set) var state: State = .stopped
     public var onLog: ((String) -> Void)?
@@ -47,12 +52,6 @@ public final class KeyTapV2 {
         self.config = config
     }
 
-    /// 启动失败时的原因（state == .failed）
-    public var failureReason: String? {
-        if case .failed(let reason) = state { return reason }
-        return nil
-    }
-
     @discardableResult
     public func start() -> Bool {
         stop()
@@ -69,7 +68,7 @@ public final class KeyTapV2 {
                                           callback: KeyTapV2.tapCallback,
                                           userInfo: nil) else {
             stop()
-            state = .failed("无法创建系统媒体事件监听")
+            state = .failed(.eventTap)
             return false
         }
         tapPort = tap
@@ -82,7 +81,7 @@ public final class KeyTapV2 {
         let r = IOHIDManagerOpen(m, 0)
         guard r == kIOReturnSuccess else {
             stop()
-            state = .failed("无法打开 MAGE 设备: 0x\(String(r, radix: 16))")
+            state = .failed(.hidOpen(r))
             return false
         }
         // 管理器级 value 回调对「打开时已连接」的设备不投递事件（必须重插才触发），

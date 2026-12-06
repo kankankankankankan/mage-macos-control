@@ -1,7 +1,6 @@
 // [INPUT]: Numeric USB identifiers, MageProtocol frames, and IOHID callbacks.
 // [OUTPUT]: Serialized HID requests, reports, and connection cancellation.
 // [POS]: Vendor transport; rejects the unverified reboot opcode before any I/O.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 import Foundation
 import IOKit.hid
@@ -34,6 +33,7 @@ final class VendorResponseRouter: @unchecked Sendable {
         let generation: UInt64
         let sequence: UInt16
         let cmd: UInt8
+        var expectedHead: UInt8? = nil
         let fulfill: (Result<[UInt8], VendorChannel.Error>) -> Void
     }
 
@@ -89,7 +89,7 @@ final class VendorResponseRouter: @unchecked Sendable {
         lock.unlock()
     }
 
-    func route(cmd: UInt8, payload: [UInt8], generation: UInt64) {
+    func route(cmd: UInt8, payload: [UInt8], generation: UInt64, head: UInt8? = nil) {
         lock.lock()
         guard activeGeneration == generation else {
             lock.unlock()
@@ -97,7 +97,8 @@ final class VendorResponseRouter: @unchecked Sendable {
         }
         if let request = pending,
            request.generation == generation,
-           request.cmd == cmd {
+           request.cmd == cmd,
+           request.expectedHead == nil || request.expectedHead == head {
             pending = nil
             // Fulfill while holding the routing lock so a timeout cannot
             // retire this generation after response delivery has won.
@@ -392,7 +393,7 @@ public final class VendorChannel: @unchecked Sendable {
     private func handleReport(_ bytes: [UInt8], generation: UInt64) {
         guard let frame = MageProtocol.parseDetailedFrame(bytes) else { return }
         responseRouter.route(
-            cmd: frame.cmd, payload: frame.payload, generation: generation
+            cmd: frame.cmd, payload: frame.payload, generation: generation, head: frame.head
         )
     }
 
@@ -424,6 +425,36 @@ public final class VendorChannel: @unchecked Sendable {
         }
     }
 
+    /// Official MAGE parameter SETs are sent without waiting for an acknowledgement.
+    /// The editor verifies them through a separate GET; a late SET echo cannot satisfy it.
+    public func sendSound(cmd: MageProtocol.Cmd, payload: [UInt8] = [], set: Bool = false) throws -> [UInt8] {
+        let allowed: [MageProtocol.Cmd] = [.peqPre, .peqParams, .globalGain, .gain3d, .reverbLevel, .micVol]
+        guard allowed.contains(cmd) || (!set && (cmd == .channel71Config || cmd == .channel71Switch)) else {
+            throw SoundParameterError.unavailable
+        }
+        if set {
+            switch cmd {
+            case .peqPre: _ = try SoundCodec.preset(payload)
+            case .peqParams:
+                guard let index = payload.first else { throw SoundParameterError.invalidPayload }
+                _ = try SoundBand.decode(payload, index: Int(index))
+            default:
+                guard let field = SoundScalar.allCases.first(where: { $0.command == cmd }) else {
+                    throw SoundParameterError.unavailable
+                }
+                _ = try field.decode(payload)
+            }
+        }
+        return try transactions.sync {
+            if set {
+                try writeSerialized(Self.makeOutputReport(cmd: cmd, payload: payload, set: true).report)
+                return []
+            }
+            return try sendSerialized(cmd: cmd, payload: payload, set: false, timeout: 1.5,
+                                      expectedHead: MageProtocol.getHead)
+        }
+    }
+
     /// Writes a restart command exactly once and retires the old connection in
     /// the same transaction. A queued request cannot enter between the write
     /// and close, and a failed write still closes the old HID resources.
@@ -439,7 +470,7 @@ public final class VendorChannel: @unchecked Sendable {
     }
 
     private func sendSerialized(cmd: MageProtocol.Cmd, payload: [UInt8],
-                                set: Bool, timeout: TimeInterval) throws -> [UInt8] {
+                                set: Bool, timeout: TimeInterval, expectedHead: UInt8? = nil) throws -> [UInt8] {
         lock.lock()
         let dev = device
         let connectionGeneration = generation
@@ -456,7 +487,8 @@ public final class VendorChannel: @unchecked Sendable {
         responseRouter.install(VendorResponseRouter.Pending(
             generation: connectionGeneration,
             sequence: sequence,
-            cmd: cmd.rawValue
+            cmd: cmd.rawValue,
+            expectedHead: expectedHead
         ) {
             resultLock.lock()
             result = $0

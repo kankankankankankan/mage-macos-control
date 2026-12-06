@@ -10,10 +10,22 @@ UPDATER="$APP/Contents/MacOS/mage-updater"
 VERSION="${MAGE_VERSION:-0.1.10}"
 BUILD_NUMBER="${MAGE_BUILD_NUMBER:-1}"
 REVISION="${MAGE_SOURCE_REVISION:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+KEYCHAIN="$HOME/Library/Keychains/mage-dev.keychain-db"
+SIGN_IDENTITY="MAGE Dev Signing"
 
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "无效版本号: $VERSION" >&2; exit 2; }
 [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || { echo "无效构建号" >&2; exit 2; }
 [[ "$REVISION" == unknown || "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo "无效源码提交号" >&2; exit 2; }
+
+if [ "${MAGE_ADHOC_SIGN:-0}" != "1" ]; then
+  if [ -n "${MAGE_SIGNING_KEYCHAIN_PASSWORD:-}" ]; then
+    security unlock-keychain -p "$MAGE_SIGNING_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+  fi
+  if ! security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -Fq "$SIGN_IDENTITY"; then
+    echo "找不到 $SIGN_IDENTITY。请检查 mage-dev 专用钥匙串。临时签名须显式设置 MAGE_ADHOC_SIGN=1。" >&2
+    exit 1
+  fi
+fi
 
 swift build -c release
 
@@ -63,14 +75,10 @@ test -x "$HELPER" || { echo "helper 缺失或不可执行: $HELPER" >&2; exit 1;
 
 # 固定身份签名（MAGE Dev Signing 自签名证书）：adhoc 每次构建哈希都变，
 # macOS 会当成新应用反复弹权限框；固定证书后辅助功能/输入监控授权跨构建保留。
-KEYCHAIN="$HOME/Library/Keychains/mage-dev.keychain-db"
-if [ "${MAGE_ADHOC_SIGN:-0}" != "1" ] && [ -n "${MAGE_SIGNING_KEYCHAIN_PASSWORD:-}" ]; then
-  security unlock-keychain -p "$MAGE_SIGNING_KEYCHAIN_PASSWORD" "$KEYCHAIN"
-fi
-if [ "${MAGE_ADHOC_SIGN:-0}" != "1" ] && security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "MAGE Dev Signing"; then
-  codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$HELPER"
-  codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$UPDATER"
-  codesign --force --sign "MAGE Dev Signing" --keychain "$KEYCHAIN" "$APP"
+if [ "${MAGE_ADHOC_SIGN:-0}" != "1" ]; then
+  codesign --force --sign "$SIGN_IDENTITY" --keychain "$KEYCHAIN" "$HELPER"
+  codesign --force --sign "$SIGN_IDENTITY" --keychain "$KEYCHAIN" "$UPDATER"
+  codesign --force --sign "$SIGN_IDENTITY" --keychain "$KEYCHAIN" "$APP"
 else
   echo "使用 adhoc 签名（重新构建后系统权限可能需要重新授予）" >&2
   codesign --force --sign - "$HELPER"

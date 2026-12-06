@@ -1,7 +1,6 @@
 // [INPUT]: ControllerVM preview initializer and injected HID/audio poll snapshots.
 // [OUTPUT]: Regression coverage for disconnect, recovery, and stale UI publications.
 // [POS]: Tests the app coordinator without opening HID or loading user configuration.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 import MageKit
 @testable import MageControllerApp
@@ -148,7 +147,7 @@ final class ControllerStateTests: XCTestCase {
         connect(vm, game: false)
         XCTAssertFalse(vm.connectionNeedsAttention)
         XCTAssertTrue(vm.deviceControlsEnabled)
-        XCTAssertNil(vm.settingMessage)
+        XCTAssertTrue(vm.settingMessage?.contains("不一致") == true)
     }
 
     func test71SuccessRejectsOldPollAndLeavesModeUnknownUntilReadback() async throws {
@@ -187,4 +186,44 @@ final class ControllerStateTests: XCTestCase {
         XCTAssertTrue(vm.deviceControlsEnabled)
         XCTAssertNil(vm.settingMessage)
     }
+    func testTimeoutKeepsKeysSuspendedAndAllowsReconnectWithoutAnotherSwitch() async throws {
+        let vm = ControllerVM(panelPreview: true)
+        vm.helperEnabled = true
+        let id = try XCTUnwrap(vm.begin71Transition(targetState: true))
+        vm.finish71TransitionFailure("等待重新连接", transitionID: id)
+        XCTAssertTrue(vm.awaitingReconnect)
+        XCTAssertFalse(vm.helperRunning)
+        XCTAssertFalse(vm.helperControlEnabled)
+        XCTAssertTrue(vm.reconnectEnabled)
+        let oldRevision = vm.settings.revision
+        let retry = try XCTUnwrap(vm.beginReconnect())
+        XCTAssertNil(vm.beginReconnect())
+        XCTAssertFalse(vm.applyDevicePoll(led: 1, mic: 1, surround: 1, game: true,
+                                         audio: audio, pid: 0x4026, revision: oldRevision))
+        vm.finish71TransitionFailure("仍在查找", transitionID: retry)
+        XCTAssertTrue(vm.applyDevicePoll(led: 1, mic: 1, surround: 1, game: false,
+                                        audio: nil, pid: 0x4026, revision: vm.settings.revision))
+        XCTAssertTrue(vm.awaitingReconnect)
+        XCTAssertFalse(vm.helperControlEnabled)
+        connect(vm)
+        XCTAssertFalse(vm.awaitingReconnect)
+        XCTAssertTrue(vm.helperControlEnabled)
+        XCTAssertEqual(vm.settingMessage, "7.1 状态已确认")
+    }
+
+    func testReconnectReportsActualStateWhenTargetDidNotApply() async throws {
+        let vm = ControllerVM(panelPreview: true)
+        let id = try XCTUnwrap(vm.begin71Transition(targetState: true))
+        vm.finish71TransitionFailure("等待重新连接", transitionID: id)
+        let retry = try XCTUnwrap(vm.beginReconnect())
+        vm.finish71TransitionSuccess(
+            DeviceRestartSnapshot(pid: 0x4022, ledOn: true, micOn: true,
+                                  surround71: false, sampleRate: 48_000, availableRates: [48_000]),
+            elapsed: 1, transitionID: retry)
+        XCTAssertFalse(vm.surround71)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+        XCTAssertTrue(vm.settingMessage?.contains("不一致") == true)
+        XCTAssertFalse(vm.awaitingReconnect)
+    }
+
 }

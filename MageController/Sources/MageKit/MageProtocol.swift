@@ -1,7 +1,6 @@
 // [INPUT]: Vendor command identifiers and payload bytes.
 // [OUTPUT]: AA/0A and BB/0B frame encoding, CRC checks, and response decoding.
 // [POS]: Codec used by VendorChannel; command definitions do not prove device support.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 import Foundation
 
@@ -22,6 +21,7 @@ public enum MageProtocol {
         case micSwitch = 18
         case peqParams = 21
         case peqPre = 22          // EQ 预设：240=BYPASS(HiFi)，257-260=游戏(FPS/ACT/MOBA/MUG)
+        case globalGain = 23
         case peqSwitch = 26
         case resetFactory = 33
         case micVol = 34
@@ -43,8 +43,10 @@ public enum MageProtocol {
     // 预设表（bundle 实测）：240=BYPASS(通用/HiFi)、257=FPS 258=ACT 259=MOBA 260=MUG(游戏)。
     public static let peqPresetHifi: UInt16 = 240
     public static let peqPresetGame: UInt16 = 257
-    /// 预设值 ≥ 256 视为游戏模式（与网页版 category:"game" 值域 257–260 一致）
-    public static func isGamePreset(_ value: UInt16) -> Bool { value >= 256 }
+    /// Only the MAGE catalog identifies a game preset.
+    public static func isGamePreset(_ value: UInt16) -> Bool {
+        SoundPreset.all.contains { $0.id == value && $0.game }
+    }
 
     /// 预设值编码：大端最短字节（240→[F0]，257→[01 01]），与网页版 ms() 一致
     public static func peqPresetBytes(_ value: UInt16) -> [UInt8] {
@@ -54,7 +56,7 @@ public enum MageProtocol {
 
     /// 从回包 payload（1~2 字节，大端）还原预设值
     public static func peqPresetValue(_ payload: [UInt8]) -> UInt16? {
-        guard let first = payload.first else { return nil }
+        guard (1...2).contains(payload.count), let first = payload.first else { return nil }
         if payload.count >= 2 { return UInt16(payload[0]) << 8 | UInt16(payload[1]) }
         return UInt16(first)
     }

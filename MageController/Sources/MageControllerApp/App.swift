@@ -1,7 +1,6 @@
 // [INPUT]: MageKit HID responses, USB audio snapshots, and local key configuration.
-// [OUTPUT]: Main-actor device state, menu UI, and revision-checked device operations.
+// [OUTPUT]: Device state, recovery-only reconnect, and key interception with failure-specific guidance.
 // [POS]: App coordinator; preview initialization bypasses hardware and configuration access.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import Combine
 import Darwin
@@ -26,6 +25,15 @@ func fileLog(_ message: String) {
 final class ControllerVM: ObservableObject {
     static let shared = ControllerVM()
 
+    @Published private(set) var awaitingReconnect = false
+    private var pending71Target: Bool?
+
+    @Published private(set) var soundBusy = false
+    @Published private(set) var soundSnapshot = SoundSnapshot()
+    @Published private(set) var soundBackup: SoundBackup?
+    @Published private(set) var soundBackupError: String?
+    @Published private(set) var soundMessage = "尚未读取设备参数"
+
     @Published var connected = false {
         // 只在模式/7.1 切换过渡期全抑制（设备重枚举时设备键洪水是唯一来源）。
         // 设备离线时绝不抑制——设备已拔出，没有设备键可拦，全抑制只会误吞
@@ -49,7 +57,7 @@ final class ControllerVM: ObservableObject {
     @Published var helperEnabled = false
     @Published var helperTransitioning = false
     @Published var helperStatusMessage: String?
-    @Published var helperPermissionHelp = false
+    @Published private(set) var helperPermissionPane: KeyAccessPermissions.SettingsPane?
     @Published var bindingStatusMessage: String?
     @Published var statusMessage = "未连接"
     @Published private(set) var settings = DeviceSettingState()
@@ -73,8 +81,7 @@ final class ControllerVM: ObservableObject {
     private var transitionErrorMessage: String?
     private var deviceTransitionID: UUID?
     private let transitionInterlock = DeviceTransitionInterlock()
-    /// 7.1 切换前按键拦截是否在运行；切换完成后据此恢复
-    /// （实测 2026-12-02：任何存活的 HID 句柄都会卡死固件重启，必须先释放再发 cmd 56）
+    /// Keep key listeners suspended until HID and audio have both recovered.
     private var resumeKeyTapAfterTransition = false
     private var helperRecoveryGeneration = 0
     private var shortcutRelayObserver: NSObjectProtocol?
@@ -85,7 +92,7 @@ final class ControllerVM: ObservableObject {
     // v2 免拦截：厂商通道全程在线，按键监听期间设备控制照常可用
     var deviceControlsEnabled: Bool {
         connected && audioReady && !deviceTransitioning && !helperTransitioning
-            && !diagnosticReadOnly && settings.pending == nil
+            && !diagnosticReadOnly && settings.pending == nil && !soundBusy
     }
 
     /// HID can reappear before CoreAudio. Device values are only displayable after both are ready.
@@ -113,7 +120,11 @@ final class ControllerVM: ObservableObject {
     }
 
     var helperControlEnabled: Bool {
-        !deviceTransitioning && !helperTransitioning
+        !deviceTransitioning && !helperTransitioning && !awaitingReconnect && !soundBusy
+    }
+
+    var reconnectEnabled: Bool {
+        !deviceTransitioning && !helperTransitioning && settings.pending == nil && !soundBusy
     }
 
     private static let homeURL = FileManager.default.homeDirectoryForCurrentUser
@@ -131,6 +142,10 @@ final class ControllerVM: ObservableObject {
     }
 
     private func clearDeviceReadbackState() {
+        soundSnapshot = SoundSnapshot()
+        soundBackup = nil
+        soundBackupError = nil
+        soundMessage = "设备未连接，请连接后读取参数"
         audioReady = false
         pid = 0
         ledOn = false
@@ -362,7 +377,7 @@ final class ControllerVM: ObservableObject {
         guard !panelPreview else { return }
         pollWork?.cancel()
         refreshHelperState()
-        guard !deviceTransitioning, settings.pending == nil else { return }
+        guard !deviceTransitioning, settings.pending == nil, !soundBusy else { return }
         // 固件实测行为：任何 HID 流量（读/写任意命令）都会让物理指示灯点亮约 5 秒，
         // 与 cmd6 寄存器无关。官方面板的做法是只有连接/切页时发一帧，之后静默。
         // 因此指示灯关（寄存器=0）期间完全静默、不排任何轮询；拔线/重插检测
@@ -390,12 +405,15 @@ final class ControllerVM: ObservableObject {
             let s71 = try Self.validatedSwitchResponse(channel.send(cmd: .channel71Switch))
             // 音效模式：读 EQ 预设（240=HiFi/BYPASS；≥256=游戏），回包解析失败不阻断轮询
             let peq = (try? channel.send(cmd: .peqPre)) ?? []
-            let game = MageProtocol.peqPresetValue(peq).map { MageProtocol.isGamePreset($0) }
+            let presetID = MageProtocol.peqPresetValue(peq)
+            let game = presetID.flatMap { id in
+                SoundPreset.all.first(where: { $0.id == id })?.game
+            }
             let audio = AudioControl.recoverySnapshot(from: AudioControl.mageDevices())
             Task { @MainActor in
                 guard self.applyDevicePoll(led: led, mic: mic, surround: s71, game: game,
                                           audio: audio, pid: self.channel.connectedPID,
-                                          revision: revision) else {
+                                          revision: revision, presetID: presetID) else {
                     self.poll()
                     return
                 }
@@ -420,7 +438,7 @@ final class ControllerVM: ObservableObject {
         }
     }
 
-    static func validatedSwitchResponse(_ payload: [UInt8]) throws -> UInt8 {
+    nonisolated static func validatedSwitchResponse(_ payload: [UInt8]) throws -> UInt8 {
         guard payload.count == 1, payload[0] <= 1 else {
             throw DeviceSettingOperation.Error.unconfirmed
         }
@@ -437,7 +455,7 @@ final class ControllerVM: ObservableObject {
 
     @discardableResult
     func applyDevicePoll(led: UInt8, mic: UInt8, surround: UInt8, game: Bool?,
-                         audio: MageAudioRecoverySnapshot?, pid: Int, revision: UInt64) -> Bool {
+                         audio: MageAudioRecoverySnapshot?, pid: Int, revision: UInt64, presetID: UInt16? = nil) -> Bool {
         guard !deviceTransitioning, settings.revision == revision,
               led <= 1, mic <= 1, surround <= 1, pid != 0 else { return false }
         connected = true
@@ -449,11 +467,22 @@ final class ControllerVM: ObservableObject {
         surround71 = audio != nil && surround == 1
         gameModeKnown = audio != nil && game != nil
         gameMode = gameModeKnown && game == true
+        if let presetID, let edited = soundSnapshot.preset, presetID != edited {
+            soundSnapshot = SoundSnapshot()
+            soundBackup = nil
+            soundBackupError = nil
+            soundMessage = "设备预设已切换，请重新读取参数"
+        }
         sampleRate = audio?.sampleRate ?? 0
         availableRates = audio?.availableRates ?? []
         if audio != nil {
             transitionErrorMessage = nil
-            settingMessage = nil
+            settingMessage = pending71Target.map {
+                $0 == (surround == 1) ? "7.1 状态已确认" : "已重新连接，7.1 状态与请求不一致，请确认后再操作"
+            }
+            pending71Target = nil
+            awaitingReconnect = false
+            resumeKeyTapAfter71Transition()
         }
         statusMessage = audio != nil
             ? String(format: "已连接 PID=0x%04X", pid)
@@ -481,7 +510,7 @@ final class ControllerVM: ObservableObject {
             guard let self,
                   self.deviceTransitioning,
                   self.deviceTransitionID == transitionID else { return }
-            self.statusMessage = "7.1 切换超过 20 秒：设备仍在重启。可继续等待，或重新插拔 USB 加速恢复。"
+            self.statusMessage = "暂未确认设备恢复，正在结束当前连接尝试；随后可点击重新连接。"
             fileLog("7.1 成功判定窗口已结束，等待不可取消的 HID/CoreAudio 调用安全收尾")
         }
 
@@ -493,6 +522,7 @@ final class ControllerVM: ObservableObject {
               transitionInterlock.begin(.deviceRestart) else { return nil }
         let transitionID = UUID()
 
+        pending71Target = targetState
         settings.invalidate()
         settingMessage = nil
         deviceTransitioning = true
@@ -501,32 +531,56 @@ final class ControllerVM: ObservableObject {
         connected = false
         pid = 0
         pollWork?.cancel()
-        // 切换 7.1 会触发固件重启。实测（2026-12-02）：只要还有存活的 HID 句柄
-        // （含 App 内 keyTap 的共享监听），固件重启就可能卡死。先释放全部句柄再发命令。
-        resumeKeyTapAfterTransition = helperEnabled
-        if case .running = keyTap.state {
-            keyTap.stop()
-            if !panelPreview { fileLog("7.1 切换前已暂停按键拦截（释放 HID 句柄）") }
-        }
-        // 对齐官方网页面板行为：切换 7.1 固件即重启（实测关约 40-60 秒、开可秒回），
-        // 一开始就明确引导，不把 20 秒超时前的等待伪装成「正在连接」
+        suspendKeysForReconnect()
         statusMessage = targetState
-            ? "正在开启 7.1：设备重启中，指示灯会全部熄灭。请稍候；若设备久未恢复，请重新插拔 USB。"
-            : "正在关闭 7.1：设备重启中，指示灯会全部熄灭（约 40-60 秒）。请稍候；若设备久未恢复，请重新插拔 USB。"
+            ? "正在开启 7.1，等待设备重新连接…"
+            : "正在关闭 7.1，等待设备重新连接…"
         if !panelPreview { fileLog("7.1 切换开始 target=\(targetState ? 1 : 0)") }
         return transitionID
     }
 
-    private func perform71Transition(targetState: Bool, startedAt: TimeInterval, transitionID: UUID) {
+    private func suspendKeysForReconnect() {
+        resumeKeyTapAfterTransition = resumeKeyTapAfterTransition || helperEnabled
+        helperRecoveryGeneration += 1
+        keyTap.stop()
+        helperRunning = false
+        if helperEnabled { helperStatusMessage = "等待设备恢复后自动启用" }
+    }
+
+    func beginReconnect() -> UUID? {
+        guard reconnectEnabled, transitionInterlock.begin(.deviceRestart) else { return nil }
+        let id = UUID()
+        settings.invalidate()
+        settingMessage = nil
+        deviceTransitioning = true
+        deviceTransitionID = id
+        transitionErrorMessage = nil
+        connected = false
+        pollWork?.cancel()
+        suspendKeysForReconnect()
+        statusMessage = "正在重新发现设备并读取状态…"
+        return id
+    }
+
+    func reconnectDevice() {
+        guard let id = beginReconnect() else { return }
+        guard !panelPreview else {
+            finish71TransitionFailure("本机预览：未连接真实设备", transitionID: id)
+            return
+        }
+        perform71Transition(targetState: nil, startedAt: ProcessInfo.processInfo.systemUptime,
+                            transitionID: id)
+    }
+
+    private func perform71Transition(targetState: Bool?, startedAt: TimeInterval, transitionID: UUID) {
         let channel = channel
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let coordinator = DeviceRestartCoordinator()
-            let result = coordinator.run(
-                targetState: targetState,
-                startedAt: startedAt,
-                timeout: restartRecoveryTimeout,
-                retryDelay: restartRetryDelay,
-                io: DeviceRestartIO(
+            // Drain any in-flight poll before retiring its connection.
+            guard let self else { return }
+            self.pollLock.lock()
+            defer { self.pollLock.unlock() }
+            let io = DeviceRestartIO(
                     sendRestart: { target in
                         try channel.sendRestartCommand(
                             cmd: .channel71Switch,
@@ -540,18 +594,26 @@ final class ControllerVM: ObservableObject {
                         return try channel.open()
                     },
                     read: { command, timeout in
-                        try channel.send(cmd: command, timeout: timeout).first
+                        try Self.validatedSwitchResponse(channel.send(cmd: command, timeout: timeout))
                     },
                     connectedPID: { channel.connectedPID },
                     audioSnapshot: {
                         AudioControl.recoverySnapshot(from: AudioControl.mageDevices())
                     },
                     close: { channel.close() }
-                ),
-                observe: { message in fileLog("7.1 重连观察：\(message)") }
-            )
+                )
+            let observe: (String) -> Void = { fileLog("重连观察：\($0)") }
+            let result: DeviceRestartResult
+            if let targetState {
+                result = coordinator.run(targetState: targetState, startedAt: startedAt,
+                                         timeout: restartRecoveryTimeout, retryDelay: restartRetryDelay,
+                                         io: io, observe: observe)
+            } else {
+                channel.close()
+                result = coordinator.recover(startedAt: startedAt, timeout: restartRecoveryTimeout,
+                                             retryDelay: restartRetryDelay, io: io, observe: observe)
+            }
             Task { @MainActor in
-                guard let self else { return }
                 switch result {
                 case .success(let snapshot, let elapsed):
                     self.finish71TransitionSuccess(
@@ -563,13 +625,9 @@ final class ControllerVM: ObservableObject {
                         transitionID: transitionID
                     )
                 case .recoveryFailure(let detail):
-                    // Do not send a second device write after a failed re-enumeration.
-                    // The normal poll loop keeps watching for a late USB/HID appearance.
-                    // 实测（2026-12-02）：关 7.1 固件挂死率高（官方面板同样挂死并提示
-                    // 「需要重新连接设备」），超窗后直接把「请重插」放在句首，不再以
-                    // 「正在关闭/开启」开头造成仍在进行中的错觉。重插后 poll() 自动重连。
+                    fileLog("连接确认暂未完成：\(detail)")
                     self.finish71TransitionFailure(
-                        "请拔掉 USB 线再插上：设备\(targetState ? "开启" : "关闭") 7.1 后未能自行恢复，重新插入后软件会自动连接。",
+                        "暂未确认设备恢复，仍在自动查找。可点击“重新连接”重新打开设备。",
                         transitionID: transitionID
                     )
                 }
@@ -587,6 +645,11 @@ final class ControllerVM: ObservableObject {
         deviceTransitionID = nil
         transitionInterlock.finish(.deviceRestart)
         transitionErrorMessage = nil
+        awaitingReconnect = false
+        settingMessage = pending71Target.map {
+            $0 == snapshot.surround71 ? "7.1 状态已确认" : "已重新连接，7.1 状态与请求不一致，请确认后再操作"
+        }
+        pending71Target = nil
         connected = true
         pid = snapshot.pid
         ledOn = snapshot.ledOn
@@ -599,7 +662,7 @@ final class ControllerVM: ObservableObject {
         availableRates = snapshot.availableRates
         statusMessage = String(format: "已连接 PID=0x%04X", snapshot.pid)
         if !panelPreview { fileLog(String(
-            format: "7.1 切换完成 target=%d PID=0x%04X elapsed=%.2fs LED=%d MIC=%d",
+            format: "设备重连确认 actual71=%d PID=0x%04X elapsed=%.2fs LED=%d MIC=%d",
             snapshot.surround71 ? 1 : 0,
             snapshot.pid,
             elapsed,
@@ -612,11 +675,12 @@ final class ControllerVM: ObservableObject {
 
     /// 7.1 切换结束后恢复按键拦截（切换前为防固件卡死而暂停）
     private func resumeKeyTapAfter71Transition() {
-        guard resumeKeyTapAfterTransition else { return }
+        guard resumeKeyTapAfterTransition, deviceStateAvailable else { return }
         resumeKeyTapAfterTransition = false
+        guard helperEnabled, !panelPreview else { return }
         helperRunning = false
         startHelper(persistPreference: false)
-        if !panelPreview { fileLog("7.1 切换结束，按键拦截已恢复") }
+        if helperRunning { fileLog("7.1 切换结束，按键拦截已恢复") }
     }
 
     func finish71TransitionFailure(_ message: String, transitionID: UUID) {
@@ -625,10 +689,10 @@ final class ControllerVM: ObservableObject {
         deviceTransitionID = nil
         transitionInterlock.finish(.deviceRestart)
         transitionErrorMessage = message
+        awaitingReconnect = true
         disconnectDevice(message: message)
         if !panelPreview { fileLog(message) }
         poll()
-        resumeKeyTapAfter71Transition()
     }
 
     // MARK: - 音效模式切换（HiFi ↔ 游戏，经 EQ 预设 cmd 22）
@@ -644,6 +708,8 @@ final class ControllerVM: ObservableObject {
     func setGameMode(_ target: Bool) {
         guard deviceControlsEnabled else { return }
         guard !gameModeKnown || target != gameMode else { return }
+        soundSnapshot = SoundSnapshot()
+        soundMessage = "模式参数需要重新读取"
         submitSetting(.gameMode, target: target)
     }
 
@@ -653,16 +719,108 @@ final class ControllerVM: ObservableObject {
     }
 
     func setRate(_ rate: Double) {
-        guard deviceControlsEnabled else { return }
+        guard deviceControlsEnabled, availableRates.contains(rate) else { return }
         if panelPreview { sampleRate = rate; return }
         let revision = settings.revision
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let out = AudioControl.outputDevice(),
-                  AudioControl.setSampleRate(rate, device: out) else { return }
+            let output = AudioControl.outputDevice()
+            let accepted = output.map { AudioControl.setSampleRate(rate, device: $0) } ?? false
+            let actual = output.flatMap { AudioControl.currentSampleRate(device: $0) }
             Task { @MainActor in
                 guard self.deviceStateAvailable, self.settings.revision == revision else { return }
-                self.sampleRate = rate
+                if let actual { self.sampleRate = actual }
+                self.settingMessage = accepted
+                    ? "已请求采样率切换，显示设备当前读回值；播放器也可能更改此值"
+                    : "系统未接受采样率设置，请检查设备是否被播放器占用"
+                self.poll(force: true)
             }
+        }
+    }
+
+    func editSound(_ edit: SoundEdit) {
+        guard deviceControlsEnabled else { return }
+        switch edit {
+        case .backup, .restore:
+            guard !panelPreview else { return }
+        default: break
+        }
+        soundBusy = true
+        settings.invalidate()
+        let revision = settings.revision
+        pollWork?.cancel()
+        soundMessage = "正在读取与确认设备参数…"
+        let previous = soundSnapshot
+        let preview = panelPreview
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            self.pollLock.lock()
+            let result = Result<SoundSnapshot, Swift.Error> {
+                if preview {
+                    var value = previous.preset == nil ? SoundSnapshot.preview : previous
+                    switch edit {
+                    case .refresh, .backup, .restore: break
+                    case .preset(let id): value.preset = id
+                    case .scalar(let field, let newValue): value.scalars[field] = newValue
+                    case .band(let band):
+                        if let i = value.bands.firstIndex(where: { $0.index == band.index }) { value.bands[i] = band }
+                    }
+                    return value
+                }
+                return try edit.perform(previous: previous) {
+                    try self.channel.sendSound(cmd: $0, payload: $1, set: $2)
+                }
+            }
+            self.pollLock.unlock()
+            Task { @MainActor in
+                self.soundBusy = false
+                guard self.deviceStateAvailable, self.settings.revision == revision else {
+                    self.poll(force: true)
+                    return
+                }
+                self.settings.invalidate()
+                switch result {
+                case .success(let value):
+                    self.soundSnapshot = value
+                    if let preset = SoundPreset.all.first(where: { $0.id == value.preset }) {
+                        self.gameMode = preset.game
+                        self.gameModeKnown = true
+                    }
+                    self.soundMessage = preview ? "本机预览，未发送设备命令" : "已读取设备当前参数"
+                    if !preview { self.updateSoundBackup(for: value, edit: edit) }
+                case .failure(let error):
+                    self.soundSnapshot = SoundSnapshot()
+                    self.soundBackup = nil
+                    if case .restore = edit {
+                        self.soundMessage = "恢复未完成。\(error.localizedDescription)。请重新读取设备当前值。"
+                    } else {
+                        self.soundMessage = "未确认。\(error.localizedDescription)。请重新读取。"
+                    }
+                }
+                self.poll(force: true)
+            }
+        }
+    }
+
+    private func updateSoundBackup(for snapshot: SoundSnapshot, edit: SoundEdit) {
+        soundBackupError = nil
+        guard let id = snapshot.preset, SoundPreset.all.contains(where: { $0.id == id && $0.custom }) else {
+            soundBackup = nil
+            return
+        }
+        let store = SoundBackupStore(directory: Self.runtimeDirectoryURL.appendingPathComponent("Sound Backups"))
+        do {
+            if case .backup = edit {
+                let backup = try SoundBackup(snapshot: snapshot)
+                try store.save(backup)
+                soundBackup = backup
+                soundMessage = "已备份当前参数到这台 Mac"
+            } else {
+                soundBackup = try store.load(preset: id)
+                if case .restore = edit { soundMessage = "已恢复差异并读回确认" }
+            }
+        } catch {
+            soundBackup = nil
+            soundBackupError = "无法访问此预设的本机备份。\(error.localizedDescription)"
         }
     }
 
@@ -794,6 +952,7 @@ final class ControllerVM: ObservableObject {
     }
 
     private func restoreHelperIfNeeded() {
+        guard !deviceTransitioning, !awaitingReconnect else { return }
         refreshHelperState()
         if !helperRunning, let message = unmanagedHelperMessage() {
             helperStatusMessage = message
@@ -838,7 +997,7 @@ final class ControllerVM: ObservableObject {
     }
 
     private func beginHelperTransition() -> Bool {
-        guard !deviceTransitioning, !helperTransitioning,
+        guard !deviceTransitioning, !helperTransitioning, !soundBusy,
               transitionInterlock.begin(.helperLifecycle) else { return false }
         helperTransitioning = true
         return true
@@ -850,34 +1009,11 @@ final class ControllerVM: ObservableObject {
     }
 
     private func startHelper(persistPreference: Bool) {
+        defer { finishHelperTransition() }
         // 免拦截 v2：按键识别 + 系统事件抑制全部在 App 内完成，不再启动 mage-helper。
         // 先清理可能在跑的旧 helper（seize 会独占设备，与共享监听冲突）。
         stopLegacyHelpers()
-        // Read the current TCC state without opening System Settings on every toggle.
-        // The user can grant the permission in System Settings and retry the switch.
-        let accessibility = AXIsProcessTrusted()
-        let listenEvents = CGPreflightListenEventAccess()
-        let postEvents = CGPreflightPostEventAccess()
-        fileLog(
-            "按键拦截权限检查: accessibility=\(accessibility), "
-                + "listenEvents=\(listenEvents), postEvents=\(postEvents), "
-                + "bundle=\(Bundle.main.bundleURL.path)"
-        )
-        let permissions = KeyAccessPermissions(accessibility: accessibility,
-                                               listenEvents: listenEvents, postEvents: postEvents)
-        // 用户主动开启时，对缺失的发送/监听权限主动发起系统授权弹窗（各弹一次）。
-        // 7.1 切换后自动恢复（persistPreference=false）时不弹，避免打断切换流程。
-        if persistPreference {
-            if !postEvents {
-                fileLog("按键拦截权限请求: postEvents")
-                CGRequestPostEventAccess()
-            }
-            if !listenEvents {
-                fileLog("按键拦截权限请求: listenEvents")
-                CGRequestListenEventAccess()
-            }
-        }
-        helperPermissionHelp = false
+        helperPermissionPane = nil
         keyTap.updateConfig(loadConfig())
         keyTap.onLog = { fileLog("[按键] " + $0) }
         keyTap.onActionError = { [weak self] message in
@@ -887,11 +1023,24 @@ final class ControllerVM: ObservableObject {
             }
         }
         guard keyTap.start() else {
-            helperPermissionHelp = true
-            helperStatusMessage = permissions.startFailureMessage(
-                keyTap.failureReason ?? "按键拦截启动失败"
+            helperRunning = false
+            guard case .failed(let failure) = keyTap.state else {
+                helperStatusMessage = "按键拦截启动失败"
+                return
+            }
+            let permissions = KeyAccessPermissions(
+                accessibility: AXIsProcessTrusted(),
+                listenEvents: CGPreflightListenEventAccess(),
+                postEvents: CGPreflightPostEventAccess()
             )
-            finishHelperTransition()
+            let diagnosis = permissions.diagnose(failure)
+            helperStatusMessage = diagnosis.message
+            helperPermissionPane = diagnosis.settingsPane
+            fileLog(
+                "按键拦截启动失败: \(failure), accessibility=\(permissions.accessibility), "
+                    + "listenEvents=\(permissions.listenEvents), postEvents=\(permissions.postEvents), "
+                    + "bundle=\(Bundle.main.bundleURL.path)"
+            )
             return
         }
         if persistPreference && !setHelperEnabled(true) {
@@ -900,15 +1049,11 @@ final class ControllerVM: ObservableObject {
             helperStatusMessage = nil
         }
         helperRunning = true
-        finishHelperTransition()
         fileLog("按键拦截已启动（免拦截 v2，App 内）")
-        return
     }
 
-    func openHelperPermissionSettings() {
-        let pane = CGPreflightPostEventAccess() || AXIsProcessTrusted()
-            ? "Privacy_ListenEvent" : "Privacy_Accessibility"
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+    func openHelperPermissionSettings(_ pane: KeyAccessPermissions.SettingsPane) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane.rawValue)") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -1061,7 +1206,7 @@ final class ControllerVM: ObservableObject {
         keyTap.stop()
         stopLegacyHelpers()
         helperRunning = false
-        helperPermissionHelp = false
+        helperPermissionPane = nil
         if persistPreference {
             applyStopPreference()
         } else {
@@ -1102,169 +1247,17 @@ struct MageControllerApp: App {
     var body: some Scene {
         // 调试：--menu-preview 在新窗口中预览菜单栏面板布局
         Window("Menu Preview", id: "menu-preview") {
-            MenuContent(vm: ControllerVM.shared)
-                .padding(14)
-                .frame(width: 264)
-                .fixedSize()
-                .liquidGlassCard(cornerRadius: 14)
+            MenuContent(vm: ControllerVM.shared, loginItem: statusBar.loginItem)
+                .menuPanelSurface()
                 .padding(8)
         }
         .defaultLaunchBehavior(CommandLine.arguments.contains("--menu-preview") ? .presented : .suppressed)
     }
 }
 
-// MARK: - 菜单栏弹出面板（与主窗口一致的液态玻璃风格）
-
-struct MenuContent: View {
-    @ObservedObject var vm: ControllerVM
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // 状态头
-            HStack(spacing: 8) {
-                Image(systemName: vm.deviceTransitioning
-                    ? "arrow.triangle.2.circlepath"
-                    : (vm.connected ? "gamecontroller.fill" : "gamecontroller"))
-                    .font(.system(size: 14))
-                Text("MAGE 雪漫天")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Circle()
-                    .fill(vm.connectionNeedsAttention
-                        ? Color.orange
-                        : (vm.connected ? Color(hex: 0x34C759) : Color.primary.opacity(0.25)))
-                    .frame(width: 8, height: 8)
-                Text(vm.deviceTransitioning
-                    ? "重启中"
-                    : (vm.connected ? (vm.audioReady ? formatRate(vm.sampleRate) : "音频恢复中") : "未连接"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    // 防截断：优先级高于 Spacer，宽度不足时压缩标题而非裁掉数值
-                    .layoutPriority(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .foregroundStyle(.primary)
-
-            Divider().padding(.vertical, 10)
-
-            // 设备开关
-            VStack(spacing: 2) {
-                DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
-                                isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
-                                stateKnown: vm.deviceStateAvailable,
-                                pending: vm.settings.pending?.setting == .indicator) { vm.toggleLED() }
-                DeviceSwitchRow(title: "麦克风", icon: "mic.fill",
-                                isOn: vm.displayedMic, enabled: vm.deviceControlsEnabled,
-                                stateKnown: vm.deviceStateAvailable,
-                                pending: vm.settings.pending?.setting == .microphone) { vm.toggleMic() }
-                DeviceSwitchRow(title: "游戏模式", icon: "gamecontroller.fill",
-                                isOn: vm.displayedGameMode, enabled: vm.deviceControlsEnabled && vm.gameModeKnown,
-                                stateKnown: vm.modeStateAvailable,
-                                pending: vm.settings.pending?.setting == .gameMode) { vm.toggleGameMode() }
-                DeviceSwitchRow(title: "7.1 环绕", icon: "speaker.wave.3.fill",
-                                isOn: vm.surround71, enabled: vm.deviceControlsEnabled,
-                                stateKnown: vm.deviceStateAvailable,
-                                pending: vm.deviceTransitioning) { vm.toggle71() }
-                menuRow("设备重启 · 尚未支持", icon: "arrow.triangle.2.circlepath") { vm.rebootDevice() }
-                    .disabled(true)
-                    .help("尚未确认 MAGE 的重启协议，请重新连接 USB")
-            }
-
-            Text(vm.settingMessage ?? (vm.panelPreview ? "本机预览 · 模拟响应" : ""))
-                .font(.system(size: 10))
-                .foregroundStyle(vm.settings.pending == nil ? Color.secondary : Color.primary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
-
-            Divider().padding(.vertical, 10)
-
-            // 采样率（芯片横排，超宽自动换行；全量来自 CoreAudio 设备上报）
-            Text("采样率 · 灯色联动")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 6)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 66), spacing: 6)], spacing: 6) {
-                ForEach(menuRates, id: \.self) { rate in
-                    let selected = abs(vm.sampleRate - rate) < rate * 0.01
-                    Button { vm.setRate(rate) } label: {
-                        Text(formatRate(rate))
-                            .font(.system(size: 10))
-                            .foregroundStyle(.primary.opacity(selected ? 1 : 0.55))
-                            .frame(width: 62, height: 22)
-                            .background {
-                                Capsule().fill(Color.primary.opacity(selected ? 0.14 : 0.06))
-                            }
-                            .overlay {
-                                Capsule().stroke(Color.primary.opacity(selected ? 0.35 : 0.15), lineWidth: 1)
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!vm.deviceControlsEnabled)
-                }
-            }
-
-            Divider().padding(.vertical, 10)
-
-            // 操作
-            VStack(spacing: 2) {
-                menuRow("打开主界面", icon: "macwindow") {
-                    NotificationCenter.default.post(name: .openKeysWindow, object: nil)
-                }
-                menuRow("退出 MAGE Controller", icon: "power") {
-                    NSApplication.shared.terminate(nil)
-                }
-            }
-        }
-        .onAppear { vm.poll(force: true) }
-    }
-
-    private var menuRates: [Double] {
-        // 全量展示设备上报的采样率（MAGE 支持 PCM 至 32bit/384kHz），不再截断前 3 个
-        vm.availableRates.isEmpty ? [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000] : vm.availableRates
-    }
-
-    /// 普通按钮行
-    private func menuRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 12))
-                    .frame(width: 16)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .font(.system(size: 12))
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .foregroundStyle(.primary)
-            .contentShape(Rectangle())
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 采样率显示：吸附到标准档（44.1/48/88.2/96/176.4/192/352.8/384），
-    /// 避免 CoreAudio 实际速率 48094 之类显示成「48.1 kHz」这种怪值；去尾零（48 而非 48.0）
-    func formatRate(_ r: Double) -> String {
-        let standards: [Double] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000]
-        for s in standards where abs(r - s) / s < 0.01 {
-            let k = s / 1000
-            let num = String(format: "%.1f", k).replacingOccurrences(of: ".0", with: "")
-            return "\(num) kHz"
-        }
-        return r >= 1000 ? String(format: "%.1f kHz", r / 1000) : String(format: "%.0f Hz", r)
-    }
-}
-
 extension Notification.Name {
     static let openKeysWindow = Notification.Name("OpenKeysWindow")
+    static let openUpdateWindow = Notification.Name("OpenUpdateWindow")
 }
 
 // MARK: - 按键录制器
@@ -1395,7 +1388,9 @@ final class KeyRecorder: ObservableObject {
 final class StatusBarController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
+    let loginItem = LoginItemModel()
     private var mainWC: NSWindowController?
+    private var updateWC: NSWindowController?
     private var clickMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
@@ -1439,6 +1434,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(openMainWindow),
             name: .openKeysWindow, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(openUpdateWindow),
+            name: .openUpdateWindow, object: nil)
 
         clickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -1473,17 +1471,17 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
     // MARK: 弹出面板
 
     private func buildPanel() {
-        let content = MenuContent(vm: ControllerVM.shared)
-            .padding(14)
-            .frame(width: 264)
-            .fixedSize(horizontal: false, vertical: true)
-            .liquidGlassCard(cornerRadius: 14)
+        let content = MenuContent(vm: ControllerVM.shared, loginItem: loginItem)
+            .menuPanelSurface()
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self] height in
+                self?.resizePanel(to: height)
+            }
         let host = NSHostingView(rootView: content)
-        host.frame = NSRect(x: 0, y: 0, width: 264, height: 600)
+        host.frame = NSRect(x: 0, y: 0, width: MenuContent.width, height: 600)
         let fit = host.fittingSize
         host.frame = NSRect(origin: .zero, size: fit)
         host.wantsLayer = true
-        host.layer?.cornerRadius = 14
+        host.layer?.cornerRadius = MenuContent.cornerRadius
         host.layer?.masksToBounds = true
 
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: fit),
@@ -1497,16 +1495,27 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
         fileLog("菜单面板尺寸 \(fit.width)×\(fit.height)")
     }
 
+    private func resizePanel(to height: CGFloat) {
+        guard let panel, height > 0, abs(panel.frame.height - height) >= 1 else { return }
+        var frame = panel.frame
+        frame.origin.y = frame.maxY - height
+        frame.size.height = height
+        panel.setFrame(frame, display: panel.isVisible)
+    }
+
     @objc private func togglePanel() {
         guard let panel, let button = statusItem?.button, let buttonWindow = button.window else {
             fileLog("togglePanel 提前返回: panel=\(panel != nil) button=\(statusItem?.button != nil) window=\(statusItem?.button?.window != nil)")
             return
         }
         if panel.isVisible { panel.orderOut(nil); return }
+        if !ControllerVM.shared.panelPreview { loginItem.refresh() }
         let buttonRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let size = panel.frame.size
-        panel.setFrameOrigin(NSPoint(x: buttonRect.midX - size.width / 2,
-                                     y: buttonRect.minY - size.height - 6))
+        let centeredX = buttonRect.midX - size.width / 2
+        let screen = buttonWindow.screen?.visibleFrame
+        let x = screen.map { min(max(centeredX, $0.minX + 6), $0.maxX - size.width - 6) } ?? centeredX
+        panel.setFrameOrigin(NSPoint(x: x, y: buttonRect.minY - size.height - 6))
         panel.makeKeyAndOrderFront(nil)
         fileLog("面板已展开 \(size.width)×\(size.height) @ \(panel.frame.origin)")
     }
@@ -1522,6 +1531,27 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
         panel.orderOut(nil)
     }
 
+    @objc private func openUpdateWindow() {
+        panel?.orderOut(nil)
+        if updateWC == nil {
+            let content = StandaloneUpdateView {
+                [weak self] in self?.updateWC?.close()
+            }
+            let host = NSHostingController(rootView: content.environmentObject(ControllerVM.shared))
+            let window = NSWindow(contentViewController: host)
+            window.title = "软件更新"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.preventsApplicationTerminationWhenModal = false
+            window.center()
+            updateWC = NSWindowController(window: window)
+        }
+        updateWC?.showWindow(nil)
+        updateWC?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        Task { await AppUpdateModel.shared.check() }
+    }
+
     // MARK: 主窗口
 
     @objc private func openMainWindow() {
@@ -1529,7 +1559,9 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
         // 否则面板会一直压在主界面上方（用户报「选完不消失/时有关时无关」）
         panel?.orderOut(nil)
         if mainWC == nil {
-            let windowSize = NSSize(width: 800, height: 640)
+            let preferred = MainWindowView.preferredSize
+            let available = NSScreen.main?.visibleFrame.size ?? preferred
+            let windowSize = NSSize(width: min(preferred.width, available.width), height: min(preferred.height, available.height))
             let host = NSHostingView(rootView: MainWindowView().environmentObject(ControllerVM.shared))
             host.sizingOptions = []
             host.safeAreaRegions = []
@@ -1537,7 +1569,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
 
             let win = NSWindow(
                 contentRect: NSRect(origin: .zero, size: windowSize),
-                styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
@@ -1548,9 +1580,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
             win.isOpaque = false
             win.backgroundColor = .clear
             win.isMovableByWindowBackground = true
-            win.standardWindowButton(.zoomButton)?.isEnabled = false
-            win.minSize = windowSize
-            win.maxSize = windowSize
+            win.minSize = MainWindowView.minimumSize
             win.setFrame(NSRect(origin: win.frame.origin, size: windowSize), display: false)
             win.center()
 

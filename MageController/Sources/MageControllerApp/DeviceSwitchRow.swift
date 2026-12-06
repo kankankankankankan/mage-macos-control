@@ -1,7 +1,6 @@
 // [INPUT]: Confirmed state availability, pending target, and operation permission.
 // [OUTPUT]: A switch row; unavailable values show a dash instead of a false off state.
 // [POS]: Shared by the menu panel and main window; dispatches actions only.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
 struct DeviceSwitchRow: View {
@@ -11,7 +10,9 @@ struct DeviceSwitchRow: View {
     let enabled: Bool
     var stateKnown = true
     var pending = false
+    var showsBackground = true
     let action: () -> Void
+    @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -58,10 +59,11 @@ struct DeviceSwitchRow: View {
             .contentShape(Rectangle())
             .background {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
+                    .fill(Color.primary.opacity(showsBackground ? 0.04 : (hovered && enabled ? 0.06 : 0)))
             }
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
         .disabled(!enabled || !stateKnown || pending)
         .accessibilityLabel(title)
         .accessibilityValue(pending ? "正在\(isOn ? "开启" : "关闭")" : (stateKnown ? (isOn ? "开" : "关") : "状态未确认"))
