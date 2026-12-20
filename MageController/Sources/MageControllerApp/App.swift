@@ -310,10 +310,13 @@ final class ControllerVM: ObservableObject {
         case .micSwitch:
             let state = payload.first == 1
             // 自己 set 的响应走 pending 匹配，不会到这里；能到的都是物理按键推送
+            guard settings.pending?.setting != .microphone else { return }
             guard state != micOn else { return }
             micOn = state
             micKeyPressed()
-        case .ledLight: ledOn = payload.first == 1
+        case .ledLight:
+            guard settings.pending?.setting != .indicator else { return }
+            ledOn = payload.first == 1
         default: break
         }
     }
@@ -861,7 +864,9 @@ final class ControllerVM: ObservableObject {
                 }
                 let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
                 fileLog("\(preview ? "[本机预览] " : "")\(setting.title) target=\(target) elapsed=\(String(format: "%.3f", elapsed))s result=\(result)")
-                self.poll(force: self.settingMessage != nil)
+                if self.settingMessage != nil {
+                    self.poll(force: true)
+                }
             }
         }
     }
@@ -1540,6 +1545,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
             let host = NSHostingController(rootView: content.environmentObject(ControllerVM.shared))
             let window = NSWindow(contentViewController: host)
             window.title = "软件更新"
+            window.animationBehavior = .none
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.preventsApplicationTerminationWhenModal = false
@@ -1577,6 +1583,7 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
             win.title = "MAGE Controller"
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
+            win.animationBehavior = .none
             win.isOpaque = false
             win.backgroundColor = .clear
             win.isMovableByWindowBackground = true
