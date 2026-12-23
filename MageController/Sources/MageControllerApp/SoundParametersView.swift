@@ -42,7 +42,7 @@ struct SoundParametersView: View {
                         presetStrip(game: true)
                     }
                     Divider()
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 8)], spacing: 8) {
                         ForEach([SoundScalar.globalGain, .microphone, .spatial, .reverb], content: scalarDial)
                     }
                     }

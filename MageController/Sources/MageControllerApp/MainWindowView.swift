@@ -141,12 +141,24 @@ struct MainWindowView: View {
                 Divider()
                 HStack(alignment: .top, spacing: focusedEQ ? 0 : 18) {
                     if !focusedEQ {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 14) {
-                                leftPanel
-                                Divider()
-                                mappingPanel
+                        VStack(spacing: 0) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    leftPanel
+                                    Divider()
+                                    mappingPanel
+                                }
+                                .padding(.trailing, 5)
+                                .padding(.bottom, 4)
                             }
+                            HStack(spacing: 8) {
+                                Link("GitHub 项目", destination: URL(string: "https://github.com/kankankankankankan/mage-macos-control")!)
+                                    .help("打开 MAGE Controller GitHub 仓库")
+                                    .font(.caption)
+                                Spacer(minLength: 4)
+                                AppUpdateFooter()
+                            }
+                            .padding(.top, 8)
                             .padding(.trailing, 5)
                         }
                         .frame(width: 234)
@@ -156,7 +168,7 @@ struct MainWindowView: View {
                         SoundParametersView(vm: vm,
                                             graphHeight: focusedEQ
                                                 ? max(260, geometry.size.height - 184)
-                                                : min(310, max(176, geometry.size.height - 340)),
+                                                : min(310, max(160, geometry.size.height - 390)),
                                             focused: $focusedEQ)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
@@ -372,15 +384,6 @@ struct MainWindowView: View {
                     .buttonStyle(.link)
                     .font(.system(size: 10))
             }
-
-            HStack(spacing: 8) {
-                Link("GitHub 项目", destination: URL(string: "https://github.com/kankankankankankan/mage-macos-control")!)
-                    .help("打开 MAGE Controller GitHub 仓库")
-                    .font(.caption)
-                Spacer(minLength: 4)
-                AppUpdateFooter()
-            }
-            .padding(.top, 10)
         }
     }
 
