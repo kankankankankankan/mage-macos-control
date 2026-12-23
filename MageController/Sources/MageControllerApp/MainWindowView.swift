@@ -1,6 +1,7 @@
 // [INPUT]: ControllerVM confirmed device state and local key configuration.
 // [OUTPUT]: Main panel layout, shared key hover, and explicit device states.
 // [POS]: UI projection; device operations remain gated by the model.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import MageKit
 
@@ -104,39 +105,61 @@ struct MainWindowView: View {
     @State private var shellRow: RowID? = nil
     @State private var shellDraft = ""
     @State private var hoveredRow: RowID? = nil
+    @State private var focusedEQ = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     typealias RowID = DeviceKey
-    static let preferredSize = NSSize(width: 1060, height: 720)
+    static let preferredSize = NSSize(width: 1180, height: 800)
     static let minimumSize = NSSize(width: 860, height: 600)
 
     var body: some View {
         ZStack {
-            // 整块窗口就是一层薄玻璃（透出桌面 = Liquid Glass）
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(LinearGradient(
+                    colors: colorScheme == .dark
+                        ? [Color(hex: 0x202227), Color(hex: 0x15171A)]
+                        : [Color(hex: 0xF7F7F8), Color(hex: 0xEBEDF0)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
 
             VStack(spacing: 0) {
-                Text("MAGE Controller")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .allowsHitTesting(false)
-                    .frame(height: 43)
+                HStack(spacing: 8) {
+                    Text("M").font(.system(size: 23, weight: .black, design: .rounded).italic())
+                        .foregroundStyle(KeyHoverStyle.tint(for: colorScheme))
+                    Text("MAGE").font(.system(size: 17, weight: .bold).italic())
+                    Text("Controller").font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("调音台").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Spacer()
+                    Circle().fill(statusColor).frame(width: 6, height: 6)
+                    Text(deviceConnectionLabel).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.leading, 82)
+                .padding(.trailing, 20)
+                .frame(height: 46)
+                .allowsHitTesting(false)
                 Divider()
-                HStack(alignment: .top, spacing: 18) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            leftPanel
-                            Divider()
-                            mappingPanel
+                HStack(alignment: .top, spacing: focusedEQ ? 0 : 18) {
+                    if !focusedEQ {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                leftPanel
+                                Divider()
+                                mappingPanel
+                            }
+                            .padding(.trailing, 5)
                         }
-                        .padding(.trailing, 5)
+                        .frame(width: 234)
+                        Divider()
                     }
-                    .frame(width: 248)
-                    Divider()
-                    SoundParametersView(vm: vm)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    GeometryReader { geometry in
+                        SoundParametersView(vm: vm,
+                                            graphHeight: focusedEQ
+                                                ? max(260, geometry.size.height - 184)
+                                                : min(310, max(176, geometry.size.height - 340)),
+                                            focused: $focusedEQ)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
@@ -154,7 +177,8 @@ struct MainWindowView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .background(WindowConfigurator())
         .onAppear { config = vm.loadConfig() }
-        .onDisappear { recorder.stop(); recordingRow = nil; hoveredRow = nil }
+        .onDisappear { recorder.stop(); recordingRow = nil; hoveredRow = nil; focusedEQ = false }
+        .onExitCommand { if focusedEQ { focusedEQ = false } }
         .onChange(of: recorder.capturedName) { _, name in
             guard let name, let row = recordingRow else { return }
             recordingRow = nil
@@ -189,7 +213,7 @@ struct MainWindowView: View {
     private var leftPanel: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("设备状态").font(.system(size: 14, weight: .semibold))
+                Text("设备控制").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Circle().fill(statusColor).frame(width: 5, height: 5)
                 Text(deviceConnectionLabel)
@@ -209,7 +233,7 @@ struct MainWindowView: View {
                 rate: vm.sampleRate,
                 highlightedKey: hoveredRow
             )
-            .frame(width: 200, height: 109)
+            .frame(width: 216, height: 118)
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
 
@@ -234,22 +258,22 @@ struct MainWindowView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .disabled(!vm.deviceControlsEnabled || vm.availableRates.isEmpty)
+                .disabled(!vm.deviceControlsReady || vm.availableRates.isEmpty)
                 .help("手动设置 macOS 输出设备格式")
             }
             DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
-                            isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                            isOn: vm.displayedLED, enabled: vm.deviceControlsReady,
                             stateKnown: vm.deviceStateAvailable,
                             pending: vm.settings.pending?.setting == .indicator,
-                            showsBackground: false) { vm.toggleLED() }
+                            showsBackground: false, activeTint: KeyHoverStyle.tint(for: colorScheme)) { vm.toggleLED() }
             DeviceSwitchRow(title: "7.1 环绕", icon: "speaker.wave.3.fill",
-                            isOn: vm.surround71, enabled: vm.deviceControlsEnabled,
+                            isOn: vm.surround71, enabled: vm.deviceControlsReady,
                             stateKnown: vm.deviceStateAvailable, pending: vm.deviceTransitioning,
-                            showsBackground: false) { vm.toggle71() }
+                            showsBackground: false, activeTint: KeyHoverStyle.tint(for: colorScheme)) { vm.toggle71() }
 
-            DeviceSwitchRow(title: "按后自动恢复麦克风", icon: "mic.badge.plus",
+            DeviceSwitchRow(title: "自动恢复麦克风", icon: "mic.badge.plus",
                             isOn: config.micAutoUnmute, enabled: true,
-                            showsBackground: false) {
+                            showsBackground: false, activeTint: KeyHoverStyle.tint(for: colorScheme)) {
                 var updated = config
                 updated.micAutoUnmute.toggle()
                 if vm.saveConfig(updated) { config = updated }
@@ -281,7 +305,6 @@ struct MainWindowView: View {
                 .fill(on ? color : Color.primary.opacity(0.25))
                 .frame(width: 6, height: 6)
                 .shadow(color: on ? color.opacity(0.4) : .clear, radius: 4)
-                .animation(.easeOut(duration: 0.24), value: on)
             Text(label)
                 .font(.system(size: 9))
                 .foregroundStyle(on ? Color.primary : .secondary)
@@ -301,62 +324,43 @@ struct MainWindowView: View {
             Text("按键映射")
                 .font(.system(size: 14, weight: .semibold))
                 .frame(height: 16)
+            Text("实体键需逐键实按确认；相同信号会合并显示")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
 
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        // 左/右键独立；上/下/菜单键共用同一物理键码。
-                        ForEach(Array(RowID.allCases.enumerated()), id: \.element) { index, row in
-                            if index > 0 {
-                                Rectangle()
-                                    .fill(Color.primary.opacity(0.1))
-                                    .frame(height: 1)
-                            }
-                            bindingRow(row)
-                                .padding(.horizontal, 8)
-                                .frame(height: 32)
-                                .background {
-                                    let tint = KeyHoverStyle.tint(for: colorScheme)
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(tint.opacity(hoveredRow == row ? 0.14 : 0))
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .stroke(tint.opacity(hoveredRow == row ? 0.35 : 0), lineWidth: 1)
-                                        }
-                                        .padding(.vertical, 4)
-                                }
-                                .contentShape(Rectangle())
-                                .onHover { inside in
-                                    if inside { hoveredRow = row }
-                                    else if hoveredRow == row { hoveredRow = nil }
-                                }
-                                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hoveredRow == row)
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(RowID.allCases, id: \.self) { row in
+                    bindingRow(row)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 32)
+                        .background {
+                            let tint = KeyHoverStyle.tint(for: colorScheme)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(hoveredRow == row ? tint.opacity(0.15) : .clear)
                         }
-
-                        if let row = shellRow {
-                            shellEditor(row)
-                                .id("shell-editor")
-                                .padding(.top, 8)
+                        .contentShape(Rectangle())
+                        .onHover { inside in
+                            if inside { hoveredRow = row }
+                            else if hoveredRow == row { hoveredRow = nil }
                         }
-
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hoveredRow == row)
                 }
-                .onChange(of: shellRow) { _, row in
-                    guard row != nil else { return }
-                    DispatchQueue.main.async {
-                        proxy.scrollTo("shell-editor", anchor: .bottom)
-                    }
+                if let row = shellRow {
+                    shellEditor(row)
+                        .padding(.top, 4)
                 }
             }
-            .frame(height: shellRow == nil ? 197 : 241)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 6)
 
             Divider()
+                .padding(.top, 8)
 
             DeviceSwitchRow(title: "按键拦截", icon: "keyboard.badge.ellipsis",
                             isOn: vm.helperRunning, enabled: vm.helperControlEnabled,
-                            showsBackground: false) { vm.toggleHelper() }
+                            showsBackground: false, activeTint: KeyHoverStyle.tint(for: colorScheme)) { vm.toggleHelper() }
 
             if !helperStatusText.isEmpty {
                 Text(helperStatusText).font(.caption).foregroundStyle(helperStatusColor)
@@ -370,8 +374,8 @@ struct MainWindowView: View {
             }
 
             HStack(spacing: 8) {
-                Link("GitHub 项目", destination: URL(string: "https://github.com/kankankankankan/mage-macos-control")!)
-                    .help("作者 kankankankankan")
+                Link("GitHub 项目", destination: URL(string: "https://github.com/kankankankankankan/mage-macos-control")!)
+                    .help("打开 MAGE Controller GitHub 仓库")
                     .font(.caption)
                 Spacer(minLength: 4)
                 AppUpdateFooter()
@@ -454,6 +458,7 @@ struct MainWindowView: View {
             pill(row)
         }
         .contentShape(Rectangle())
+        .help("此实体键尚未通过实按校准；当前配置只保留旧信号分组")
     }
 
     private func keycap(_ row: RowID) -> some View {
@@ -493,19 +498,20 @@ struct MainWindowView: View {
             HStack(spacing: 6) {
                 if recording { RecordingDot(color: Color(hex: 0xFFD60A), size: 6, pulsing: true) }
                 Text(recording ? "请按下新快捷键…" : pillText(action))
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(.primary.opacity(recording || action.isKeystroke ? 1 : 0.55))
                     .lineLimit(1)
+                if !recording { Image(systemName: "chevron.right").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary) }
             }
             .padding(.horizontal, 4)
-            .frame(width: 78, height: 23)
+            .frame(width: 90, height: 25, alignment: .trailing)
             .background {
-                Capsule().fill(Color.primary.opacity(recording ? 0.05 : 0.08))
+                Capsule().fill(Color.primary.opacity(recording ? 0.06 : 0.025))
             }
             .overlay {
                 Capsule().stroke(
                     recording ? Color(hex: 0xFFD60A)
-                        : strokeColor(strong: action.isKeystroke),
+                        : Color.clear,
                     lineWidth: recording ? 1.5 : 1)
             }
         }

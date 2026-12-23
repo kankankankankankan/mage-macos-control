@@ -1,6 +1,7 @@
 // [INPUT]: Injected login item registration and system status.
 // [OUTPUT]: Regression coverage without changing the user's login items.
 // [POS]: Host preference tests for LoginItemModel.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 import ServiceManagement
 @testable import MageControllerApp

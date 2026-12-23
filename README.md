@@ -2,7 +2,9 @@
 
 FiiO / SNOWSKY MAGE HiFi 游戏声卡的 macOS 第三方控制软件。
 
-作者：[kankankankankan](https://github.com/kankankankankan)
+仓库：[kankankankankankan/mage-macos-control](https://github.com/kankankankankankan/mage-macos-control)
+
+作者：[kankankankankankan](https://github.com/kankankankankankan)
 
 ![主界面](docs/images/main-window.png)
 
@@ -13,17 +15,18 @@ FiiO / SNOWSKY MAGE HiFi 游戏声卡的 macOS 第三方控制软件。
 - **按键位置联动**：悬停某一按键映射行时，整行与设备示意图中的对应位置同步高亮，
   使用适配深浅主题的暖灰金色；移开后恢复
 - **模式切换**：HiFi ↔ 游戏模式、7.1 虚拟环绕开关、麦克风开关、指示灯开关
+- **10 段参数均衡器**：音乐/游戏预设、USER 频点固定并上下调增益、总频响曲线、本机备份及差异恢复
 - **采样率切换**：输出采样率 44.1k–384k 全档位（>48k 时设备音乐灯变黄，与线稿联动）
 - **设备可视化**：严格按实机 55×30mm 比例的液态玻璃界面，4 盏指示灯颜色跟随真实状态
   （浅蓝/黄按采样率、7.1 灯闪烁）
 - **菜单栏面板**：点击菜单栏图标快速查看状态/切换设置。请求立即显示等待，失败回退，
-  指示灯与滑块平滑过渡，支持系统“减少动态效果”
+  图标与开关轨道轻量过渡，支持系统“减少动态效果”；确认期间不整页发灰
 - **免拦截架构 (v2)**：无需 root helper，普通用户态事件抑制
 
 ## 云端手动编译
 
 在本仓库 **Actions → Build macOS App → Run workflow** 中选择 `main`，
-填写新版本号（默认 `0.1.1`）。已发布的版本不能重复使用。
+填写新版本号（默认 `0.1.28`）。已发布的版本不能重复使用。
 流程会运行 Release 测试、构建 App、严格验签、解压复验与 SHA-256 校验，
 然后创建对应版本的 **GitHub Release**，上传安装 ZIP、校验文件与 `build-info.json`。
 成功后直接从仓库 **Releases** 下载 `MAGE-Controller-版本-arm64.zip`。

@@ -1,6 +1,7 @@
 // [INPUT]: Preview ControllerVM and asynchronous parameter operations.
 // [OUTPUT]: Editor interlocks and stale-completion regression tests.
 // [POS]: Tests the UI coordinator without hardware or user configuration.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 import MageKit
 @testable import MageControllerApp

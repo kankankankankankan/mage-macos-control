@@ -1,6 +1,7 @@
 // [INPUT]: VendorChannel device matching, local key configuration, and system media events.
 // [OUTPUT]: Shared HID subscription, media suppression, action execution, and typed start failures.
 // [POS]: App-side input listener running alongside the vendor control channel.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 // 共享监听与系统事件抑制：
 //   1. IOHIDManager 共享模式（不 seize）监听 MAGE 的 consumer 按键 —— 厂商通道保持在线；
 //   2. CGEventTap 拦截 NSSystemDefined 媒体键事件，与 HID 命中做 300ms 时间窗相关性匹配：
@@ -89,6 +90,12 @@ public final class KeyTapV2 {
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(m, KeyTapV2.deviceMatched, ctx)
         IOHIDManagerRegisterDeviceRemovalCallback(m, KeyTapV2.deviceRemoved, ctx)
+        // Registering the callback after Open misses devices that were already
+        // present. Subscribe the current set explicitly as well as future hot-plug
+        // devices; subscribe() de-duplicates if IOKit also replays matching.
+        if let connected = IOHIDManagerCopyDevices(m) as? Set<IOHIDDevice> {
+            for device in connected { subscribe(device) }
+        }
 
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(loop, source, .defaultMode)
@@ -162,14 +169,15 @@ public final class KeyTapV2 {
     }
 
     private func subscribe(_ device: IOHIDDevice) {
-        guard !openedDevices.contains(where: { $0 === device }) else { return }
+        guard !openedDevices.contains(where: { CFEqual($0, device) }) else { return }
+        let loop: CFRunLoop = eventRunLoop ?? CFRunLoopGetCurrent()!
         // 同一进程里 VendorChannel 也开着设备；共享模式（0）可并存
         let r = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
         guard r == kIOReturnSuccess else {
             log("订阅设备失败: 0x\(String(r, radix: 16))")
             return
         }
-        IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDDeviceScheduleWithRunLoop(device, loop, CFRunLoopMode.defaultMode.rawValue)
         IOHIDDeviceRegisterInputValueCallback(device, KeyTapV2.hidCallback,
                                               Unmanaged.passUnretained(self).toOpaque())
         openedDevices.append(device)
@@ -178,11 +186,12 @@ public final class KeyTapV2 {
     }
 
     private func unsubscribe(_ device: IOHIDDevice) {
-        guard openedDevices.contains(where: { $0 === device }) else { return }
+        guard let index = openedDevices.firstIndex(where: { CFEqual($0, device) }) else { return }
+        let loop: CFRunLoop = eventRunLoop ?? CFRunLoopGetCurrent()!
         IOHIDDeviceRegisterInputValueCallback(device, nil, nil)
-        IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetCurrent(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDDeviceUnscheduleFromRunLoop(device, loop, CFRunLoopMode.defaultMode.rawValue)
         IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
-        openedDevices.removeAll { $0 === device }
+        openedDevices.remove(at: index)
         log("设备已移除，取消订阅")
     }
 

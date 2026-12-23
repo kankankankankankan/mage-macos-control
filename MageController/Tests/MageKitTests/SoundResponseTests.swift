@@ -1,6 +1,7 @@
 // [INPUT]: Known PEQ filter responses and the log-frequency coordinate mapping.
 // [OUTPUT]: Numerical checks of the curve shown in the editor.
 // [POS]: Hardware-free tests of the plotted DSP model.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 @testable import MageKit
 
@@ -32,6 +33,43 @@ final class SoundResponseTests: XCTestCase {
         XCTAssertLessThan(SoundResponse.curve(bands: [high], globalGain: 0)[0], -70)
         for value in SoundResponse.curve(bands: [all], globalGain: 0) {
             XCTAssertEqual(value, 0, accuracy: 0.0001)
+        }
+    }
+
+    func testPointResponseMatchesPlottedCurveAtBandCenter() {
+        let bands = [
+            SoundBand(index: 0, gain: -3.5, frequency: 32, q: 0.71, filter: 0),
+            SoundBand(index: 1, gain: 4.0, frequency: 64, q: 0.71, filter: 0),
+            SoundBand(index: 2, gain: -2.0, frequency: 125, q: 0.71, filter: 0),
+        ]
+        let globalGain = -6.0
+        let filters = SoundResponse.curve(bands: bands, globalGain: globalGain, samples: 1_001)
+
+        for band in bands {
+            let fraction = SoundResponse.fraction(at: Double(band.frequency))
+            let curveIndex = Int((fraction * Double(filters.count - 1)).rounded())
+            let exact = SoundResponse.response(
+                bands: bands,
+                globalGain: globalGain,
+                at: Double(band.frequency)
+            )
+            XCTAssertEqual(filters[curveIndex], exact, accuracy: 0.06)
+        }
+    }
+
+    func testCurveSamplesUseExactPointResponseCalculation() {
+        let bands = [
+            SoundBand(index: 0, gain: 5.5, frequency: 250, q: 1.2, filter: 0),
+            SoundBand(index: 1, gain: -4.0, frequency: 4_000, q: 0.8, filter: 1),
+        ]
+        let curve = SoundResponse.curve(bands: bands, globalGain: -3, samples: 31)
+        for (index, value) in curve.enumerated() {
+            let hz = SoundResponse.frequency(at: Double(index) / Double(curve.count - 1))
+            XCTAssertEqual(
+                value,
+                SoundResponse.response(bands: bands, globalGain: -3, at: hz),
+                accuracy: 0.000_000_1
+            )
         }
     }
 }

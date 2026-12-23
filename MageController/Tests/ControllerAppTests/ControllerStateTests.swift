@@ -1,6 +1,7 @@
 // [INPUT]: ControllerVM preview initializer and injected HID/audio poll snapshots.
 // [OUTPUT]: Regression coverage for disconnect, recovery, and stale UI publications.
 // [POS]: Tests the app coordinator without opening HID or loading user configuration.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 import MageKit
 @testable import MageControllerApp
@@ -186,6 +187,36 @@ final class ControllerStateTests: XCTestCase {
         XCTAssertTrue(vm.deviceControlsEnabled)
         XCTAssertNil(vm.settingMessage)
     }
+
+    func testTransientSettingLockDoesNotDisableVisualControls() async throws {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        vm.toggleLED()
+        XCTAssertNotNil(vm.settings.pending)
+        XCTAssertFalse(vm.deviceControlsEnabled)
+        // UI appearance is driven by deviceControlsReady so one pending switch
+        // cannot turn the whole parameter page grey and back again.
+        XCTAssertTrue(vm.deviceControlsReady)
+        let deadline = Date().addingTimeInterval(2)
+        while vm.settings.pending != nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(vm.settings.pending)
+        XCTAssertTrue(vm.deviceControlsReady)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+    }
+
+    func testHelperLifecycleDoesNotGreyDeviceControls() async {
+        let vm = ControllerVM(panelPreview: true)
+        connect(vm)
+        vm.helperTransitioning = true
+        XCTAssertTrue(vm.deviceControlsReady)
+        XCTAssertFalse(vm.deviceControlsEnabled)
+        vm.helperTransitioning = false
+        XCTAssertTrue(vm.deviceControlsReady)
+        XCTAssertTrue(vm.deviceControlsEnabled)
+    }
+
     func testTimeoutKeepsKeysSuspendedAndAllowsReconnectWithoutAnotherSwitch() async throws {
         let vm = ControllerVM(panelPreview: true)
         vm.helperEnabled = true

@@ -1,6 +1,7 @@
 // [INPUT]: Official MAGE codec examples and injected device replies.
 // [OUTPUT]: Parameter bounds, readback, preset races, and transport boundary regressions.
 // [POS]: Hardware-free tests; no device report is sent.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 @testable import MageKit
 

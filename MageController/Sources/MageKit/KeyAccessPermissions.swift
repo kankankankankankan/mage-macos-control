@@ -1,6 +1,7 @@
 // [INPUT]: Non-prompting Accessibility and CoreGraphics permission snapshots
 // [OUTPUT]: Permission diagnostics and precise retry guidance
 // [POS]: Permission policy used by ControllerVM; it never requests OS permissions.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import IOKit
 
 public struct KeyAccessPermissions: Equatable {

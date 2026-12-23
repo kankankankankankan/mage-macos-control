@@ -1,6 +1,7 @@
 // [INPUT]: Official MAGE AA/0A parameter definitions and validated payloads.
 // [OUTPUT]: Preset catalog, typed PEQ values, and bounded parameter codecs.
 // [POS]: Pure protocol model shared by the editor and hardware-free tests.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
 public struct SoundPreset: Identifiable, Equatable, Sendable {
@@ -166,7 +167,7 @@ public struct SoundSnapshot: Sendable {
         var value = Self()
         value.preset = 160
         value.scalars = [.globalGain: 0, .spatial: 0, .reverb: 0, .microphone: 80]
-        value.bands = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000].enumerated().map {
+        value.bands = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000].enumerated().map {
             SoundBand(index: $0.offset, gain: 0, frequency: $0.element, q: 1, filter: 0)
         }
         return value

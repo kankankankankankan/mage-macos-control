@@ -1,6 +1,7 @@
 // [INPUT]: ServiceManagement login item status and explicit user requests.
 // [OUTPUT]: Login startup control with approval, failure, and external-change feedback.
 // [POS]: Host preference independent of HID; preview never registers a login item.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import ServiceManagement
 
@@ -45,7 +46,8 @@ struct LoginItemControl: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DeviceSwitchRow(title: "登录时启动", icon: "person.crop.circle",
-                            isOn: model.requested, enabled: !preview && !model.changing,
+                            isOn: model.requested, enabled: !preview,
+                            pending: model.changing,
                             showsBackground: false) {
                 let enabled = !model.requested
                 Task { await model.setEnabled(enabled) }

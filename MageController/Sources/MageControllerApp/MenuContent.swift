@@ -1,6 +1,7 @@
 // [INPUT]: ControllerVM device state, login item state, and the current application version.
 // [OUTPUT]: The status item panel and its shared preview surface.
 // [POS]: Presents device controls and app commands without owning their behavior.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import MageKit
 
@@ -16,48 +17,52 @@ struct MenuContent: View {
             header
                 .padding(.horizontal, 8)
                 .padding(.top, 6)
-                .padding(.bottom, 12)
+                .padding(.bottom, 10)
 
             Divider().padding(.horizontal, 8)
 
             VStack(spacing: 1) {
                 DeviceSwitchRow(title: "指示灯", icon: "lightbulb.max.fill",
-                                isOn: vm.displayedLED, enabled: vm.deviceControlsEnabled,
+                                isOn: vm.displayedLED, enabled: vm.deviceControlsReady,
                                 stateKnown: vm.deviceStateAvailable,
                                 pending: vm.settings.pending?.setting == .indicator,
                                 showsBackground: false) { vm.toggleLED() }
                 DeviceSwitchRow(title: "麦克风", icon: "mic.fill",
-                                isOn: vm.displayedMic, enabled: vm.deviceControlsEnabled,
+                                isOn: vm.displayedMic, enabled: vm.deviceControlsReady,
                                 stateKnown: vm.deviceStateAvailable,
                                 pending: vm.settings.pending?.setting == .microphone,
                                 showsBackground: false) { vm.toggleMic() }
                 DeviceSwitchRow(title: "游戏模式", icon: "gamecontroller.fill",
-                                isOn: vm.displayedGameMode, enabled: vm.deviceControlsEnabled && vm.gameModeKnown,
+                                isOn: vm.displayedGameMode, enabled: vm.deviceControlsReady && vm.gameModeKnown,
                                 stateKnown: vm.modeStateAvailable,
                                 pending: vm.settings.pending?.setting == .gameMode,
                                 showsBackground: false) { vm.toggleGameMode() }
                 DeviceSwitchRow(title: "7.1 环绕", icon: "speaker.wave.3.fill",
-                                isOn: vm.surround71, enabled: vm.deviceControlsEnabled,
+                                isOn: vm.surround71, enabled: vm.deviceControlsReady,
                                 stateKnown: vm.deviceStateAvailable,
                                 pending: vm.deviceTransitioning,
                                 showsBackground: false) { vm.toggle71() }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 4)
 
-            if let feedback, !feedback.isEmpty {
-                Text(feedback)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 10)
-            }
+            // Keep a fixed feedback slot. Inserting/removing this Text used to
+            // resize the floating panel on every switch completion, which looked
+            // like a second flash after the device state had already changed.
+            Text(feedback ?? " ")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 28, alignment: .center)
+                .lineLimit(2)
+                .padding(.horizontal, 8)
+                .opacity(feedback == nil ? 0 : 1)
+                .accessibilityHidden(feedback == nil)
+                .help(feedback ?? "")
 
             Divider().padding(.horizontal, 8)
 
             LoginItemControl(preview: vm.panelPreview, model: loginItem)
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
 
             Divider().padding(.horizontal, 8)
 
@@ -76,7 +81,7 @@ struct MenuContent: View {
                 }
                 .keyboardShortcut("q", modifiers: .command)
             }
-            .padding(.top, 6)
+            .padding(.top, 4)
         }
         .onAppear { vm.poll(force: true) }
     }

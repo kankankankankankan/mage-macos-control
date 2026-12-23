@@ -33,7 +33,7 @@ enum DeviceKey: String, CaseIterable {
 
 enum KeyHoverStyle {
     static func tint(for scheme: ColorScheme) -> Color {
-        Color(hex: scheme == .dark ? 0xD8C4A6 : 0x8E7150)
+        Color(hex: scheme == .dark ? 0xF2C48E : 0x8E7150)
     }
 }
 
@@ -50,12 +50,8 @@ extension DeviceKey {
     }
     var caption: String {
         switch self {
-        case .left: return "默认 音量 −"
-        case .right: return "默认 音量 +"
-        case .up: return "与菜单键同步"
-        case .down: return "与菜单键同步"
-        case .menu: return "与上、下键同步"
-        case .mic: return ""
+        // The calibration status is shown once above the compact list.
+        case .left, .right, .up, .down, .menu, .mic: return ""
         }
     }
     var symbol: String {

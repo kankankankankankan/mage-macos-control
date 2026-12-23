@@ -1,6 +1,7 @@
 // [INPUT]: Simulated MAGE USER slot snapshots and HID responses.
 // [OUTPUT]: Restore tests for scopes, diffs, and confirmation failures.
 // [POS]: Exercises the production restore logic without hardware.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import XCTest
 @testable import MageKit

@@ -1,6 +1,7 @@
 // [INPUT]: Validated USER slot snapshots and the Application Support directory.
 // [OUTPUT]: An atomic local backup per music or game USER slot.
 // [POS]: Local storage only. The device transport never reads these files directly.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import MageKit
 

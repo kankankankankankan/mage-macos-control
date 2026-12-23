@@ -1,6 +1,7 @@
 // [INPUT]: Confirmed MAGE USER parameters and a preset-scoped device transport.
 // [OUTPUT]: Codable backups and verified restoration of changed values.
 // [POS]: Keeps Mac backups separate from the device's firmware storage.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
 public struct SoundBackup: Codable, Equatable, Sendable {

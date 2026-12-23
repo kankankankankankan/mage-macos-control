@@ -1,6 +1,7 @@
 // [INPUT]: Simulated enumeration, HID queries, and monotonic time.
 // [OUTPUT]: Reconnect regression tests proving that retry cannot resend SET.
 // [POS]: Exercises the recovery-only path separately from mode switching.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 @testable import MageKit
 

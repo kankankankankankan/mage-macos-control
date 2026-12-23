@@ -6,18 +6,14 @@ import Foundation
 import CoreGraphics
 import IOKit.hid
 
-/// 一个可识别的按键
+/// 旧版信号分组。物理方向尚未逐键校准，这些名称只用于兼容已有配置。
 public enum MageKey: String, Codable, CaseIterable {
-    case volumeUp = "volume_up"     // 右键
-    case volumeDown = "volume_down" // 左键
-    case playPause = "play_pause"   // Menu / 上 / 下（三键同码，见协议笔记）
+    case volumeUp = "volume_up"     // 旧配置键名，对应 consumer 信号 0xEA
+    case volumeDown = "volume_down" // 旧配置键名，对应 consumer 信号 0xE9
+    case playPause = "play_pause"   // 旧配置键名，对应 consumer 信号 0xCD
 
     public var usage: (page: UInt32, usage: UInt32) {
         switch self {
-        // This unit reports the physical left/right controls in the opposite
-        // order from the consumer HID names: the left edge emits E9 and the
-        // right edge emits EA. Keep the user-facing left/right bindings tied
-        // to the physical controls.
         case .volumeUp:   return (0x0C, 0xEA)
         case .volumeDown: return (0x0C, 0xE9)
         case .playPause:  return (0x0C, 0xCD)
@@ -25,9 +21,9 @@ public enum MageKey: String, Codable, CaseIterable {
     }
     public var displayName: String {
         switch self {
-        case .volumeUp:   return "右键（音量+）"
-        case .volumeDown: return "左键（音量-）"
-        case .playPause:  return "Menu / 上 / 下"
+        case .volumeUp:   return "旧信号 0xEA（待校准）"
+        case .volumeDown: return "旧信号 0xE9（待校准）"
+        case .playPause:  return "旧信号 0xCD（待校准）"
         }
     }
 }

@@ -1,6 +1,7 @@
 // [INPUT]: MageKit HID responses, USB audio snapshots, and local key configuration.
 // [OUTPUT]: Device state, recovery-only reconnect, and key interception with failure-specific guidance.
 // [POS]: App coordinator; preview initialization bypasses hardware and configuration access.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import Combine
 import Darwin
@@ -89,10 +90,15 @@ final class ControllerVM: ObservableObject {
     /// 连续 3 次（约 6 秒）才判定离线——修菜单栏面板「闪断置灰」
     private var pollFailures = 0
 
-    // v2 免拦截：厂商通道全程在线，按键监听期间设备控制照常可用
+    // 界面能力只取决于设备真实可用态。settings.pending 和短暂的 helper
+    // 生命周期转换只限制写入，不用于 disabled 外观，避免整页同时发灰闪一下。
+    var deviceControlsReady: Bool {
+        connected && audioReady && !deviceTransitioning && !diagnosticReadOnly && !soundBusy
+    }
+
+    // 写操作统一门禁：一次只允许一个设备设置请求。
     var deviceControlsEnabled: Bool {
-        connected && audioReady && !deviceTransitioning && !helperTransitioning
-            && !diagnosticReadOnly && settings.pending == nil && !soundBusy
+        deviceControlsReady && !helperTransitioning && settings.pending == nil
     }
 
     /// HID can reappear before CoreAudio. Device values are only displayable after both are ready.
@@ -848,9 +854,10 @@ final class ControllerVM: ObservableObject {
                 }
             }
             Task { @MainActor [weak self] in
-                guard let self, self.settings.finish(operation) else { return }
-                switch result {
-                case .success:
+                guard let self, self.settings.pending?.id == operation.id else { return }
+                if case .success = result {
+                    // Commit the canonical value before retiring the optimistic
+                    // pending target so derived labels never fall back for a frame.
                     switch setting {
                     case .indicator: self.ledOn = target
                     case .microphone: self.micOn = target
@@ -858,6 +865,10 @@ final class ControllerVM: ObservableObject {
                         self.gameMode = target
                         self.gameModeKnown = true
                     }
+                }
+                guard self.settings.finish(operation) else { return }
+                switch result {
+                case .success:
                     self.settingMessage = nil
                 case .failure(let error):
                     self.settingMessage = "\(setting.title)未确认：\(error.localizedDescription)"
@@ -1545,8 +1556,8 @@ final class StatusBarController: NSObject, NSApplicationDelegate {
             let host = NSHostingController(rootView: content.environmentObject(ControllerVM.shared))
             let window = NSWindow(contentViewController: host)
             window.title = "软件更新"
-            window.animationBehavior = .none
             window.styleMask = [.titled, .closable, .miniaturizable]
+            window.animationBehavior = .none
             window.isReleasedWhenClosed = false
             window.preventsApplicationTerminationWhenModal = false
             window.center()
